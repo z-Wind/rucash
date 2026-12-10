@@ -1,8 +1,5 @@
 use chrono::NaiveDateTime;
-#[cfg(not(feature = "decimal"))]
-use num_traits::Zero;
-use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use tracing::instrument;
 
@@ -10,15 +7,54 @@ use crate::error::Error;
 use crate::model::{Commodity, Price};
 use crate::query::{CommodityQ, PriceQ, Query};
 
-/// Adjacency list representing the exchange graph.
+/// Adjacency list representing the exchange graph, keyed by commodity GUID.
 /// The structure is: Map<From, Map<To, (Rate, Timestamp)>>
-type Graph = HashMap<String, HashMap<String, (crate::Num, NaiveDateTime)>>;
+///
+/// GUIDs are used instead of mnemonics because a mnemonic is only unique
+/// within its namespace (e.g. the same ticker can exist on two exchanges).
+/// The inner map is a `BTreeMap` so that neighbor iteration order, and thus
+/// the chosen path among equally good candidates, is deterministic.
+type Graph = HashMap<String, BTreeMap<String, (crate::Num, NaiveDateTime)>>;
 
 /// The `Exchange` struct manages currency conversions by maintaining a
 /// directed graph of commodity prices and their historical timestamps.
 #[derive(Debug, Clone)]
 pub(crate) struct Exchange {
     graph: Graph,
+}
+
+/// Update or insert an edge in the graph.
+/// It only updates the edge if the new price entry has a more recent timestamp.
+fn upsert_edge(graph: &mut Graph, from: &str, to: &str, rate: crate::Num, date: NaiveDateTime) {
+    graph
+        .entry(from.to_string())
+        .or_default()
+        .entry(to.to_string())
+        .and_modify(|e| {
+            if e.1 < date {
+                tracing::debug!(
+                    from = from,
+                    to = to,
+                    old_date = %e.1,
+                    new_date = %date,
+                    old_rate = ?e.0,
+                    new_rate = ?rate,
+                    "updating edge to newer entry"
+                );
+                *e = (rate, date);
+            }
+        })
+        .or_insert((rate, date));
+}
+
+/// A price is usable as an exchange rate only if it is strictly positive
+/// (and finite, for the floating point representation).
+fn is_valid_rate(value: crate::Num) -> bool {
+    #[cfg(not(feature = "decimal"))]
+    if !value.is_finite() {
+        return false;
+    }
+    value > num_traits::zero()
 }
 
 impl Exchange {
@@ -29,7 +65,7 @@ impl Exchange {
         Q: Query,
     {
         tracing::debug!("creating new exchange instance");
-        let graph = Self::new_graph(query.clone())
+        let graph = Self::new_graph(query)
             .await
             .inspect_err(|e| tracing::error!("failed to create exchange graph: {e}"))?;
         tracing::info!(nodes = graph.len(), "exchange graph created successfully");
@@ -43,48 +79,25 @@ impl Exchange {
     where
         Q: Query,
     {
-        /// Helper function to update or insert an edge in the graph.
-        /// It only updates the edge if the new price entry has a more recent timestamp.
-        fn upsert_edge(
-            graph: &mut Graph,
-            from: &str,
-            to: &str,
-            rate: crate::Num,
-            date: NaiveDateTime,
-        ) {
-            graph
-                .entry(from.to_string())
-                .or_default()
-                .entry(to.to_string())
-                .and_modify(|e| {
-                    if e.1 < date {
-                        tracing::debug!(
-                            from = from,
-                            to = to,
-                            old_date = %e.1,
-                            new_date = %date,
-                            old_rate = ?e.0,
-                            new_rate = ?rate,
-                            "updating edge to newer entry"
-                        );
-                        *e = (rate, date);
-                    }
-                })
-                .or_insert((rate, date));
-        }
-
         tracing::debug!("building exchange graph from prices and commodities");
 
         // Fetch all prices and convert them into the internal model
-        let prices: Vec<Price<Q>> = PriceQ::all(&*query)
+        let mut prices: Vec<Price<Q>> = PriceQ::all(&*query)
             .await
             .inspect_err(|e| tracing::error!("failed to fetch prices: {e}"))?
             .into_iter()
             .map(|x| Price::from_with_query(&x, query.clone()))
             .collect();
+        // Sort so that, among prices sharing the same timestamp, the edge kept by
+        // `upsert_edge` does not depend on the order the backend returned rows in.
+        prices.sort_by(|a, b| {
+            a.datetime
+                .cmp(&b.datetime)
+                .then_with(|| a.guid.cmp(&b.guid))
+        });
         tracing::debug!(price_count = prices.len(), "prices loaded");
 
-        // Create a lookup map for commodity GUIDs to their mnemonics (e.g., "USD", "BTC")
+        // Commodity GUID -> mnemonic, used to validate references and for logging
         let commodities_map: HashMap<String, String> = CommodityQ::all(&*query)
             .await
             .inspect_err(|e| tracing::error!("failed to fetch commodities: {e}"))?
@@ -117,25 +130,32 @@ impl Exchange {
                         guid: p.currency_guid.clone(),
                     })?;
 
-            // Zero value prices are invalid for exchange calculations
-            if p.value.is_zero() {
+            // Zero, negative or non-finite prices are invalid for exchange calculations
+            if !is_valid_rate(p.value) {
                 tracing::warn!(
                     datetime = %p.datetime,
                     commodity = commodity,
                     currency = currency,
-                    "ignoring price with zero value in exchange graph"
+                    value = ?p.value,
+                    "ignoring price with invalid value in exchange graph"
                 );
                 continue;
             }
 
             // Insert forward edge: commodity -> currency
-            upsert_edge(&mut graph, commodity, currency, p.value, p.datetime);
+            upsert_edge(
+                &mut graph,
+                &p.commodity_guid,
+                &p.currency_guid,
+                p.value,
+                p.datetime,
+            );
 
             // Insert reverse edge: currency -> commodity (reciprocal rate)
             upsert_edge(
                 &mut graph,
-                currency,
-                commodity,
+                &p.currency_guid,
+                &p.commodity_guid,
                 num_traits::one::<crate::Num>() / p.value,
                 p.datetime,
             );
@@ -143,7 +163,7 @@ impl Exchange {
 
         tracing::info!(
             graph_nodes = graph.len(),
-            total_edges = graph.values().map(HashMap::len).sum::<usize>(),
+            total_edges = graph.values().map(BTreeMap::len).sum::<usize>(),
             "exchange graph built successfully"
         );
         Ok(graph)
@@ -151,8 +171,9 @@ impl Exchange {
 
     /// Calculates the exchange rate from one commodity to another.
     ///
-    /// It uses a priority-search (Dijkstra-like) approach where it prioritizes
-    /// paths that contain the "freshest" data (most recent `oldest_edge_date`).
+    /// Among all conversion paths it picks the one whose oldest price is the most
+    /// recent (the "freshest" path); if several paths tie on that date, the one
+    /// with the fewest conversions wins.
     #[instrument(skip(self, commodity, currency), fields(
         commodity = %commodity.mnemonic,
         currency = %currency.mnemonic
@@ -165,108 +186,87 @@ impl Exchange {
     where
         Q: Query,
     {
-        let commodity = &commodity.mnemonic;
-        let currency = &currency.mnemonic;
+        self.rate(&commodity.guid, &currency.guid)
+    }
 
+    /// Exchange rate between two commodity GUIDs. See [`Exchange::calculate`].
+    ///
+    /// Done in two phases, each of which is exact:
+    /// 1. a widest-path (max-min) search finds the best achievable bottleneck date;
+    /// 2. a BFS restricted to edges not older than that date finds the shortest path.
+    ///
+    /// A single Dijkstra over the lexicographic key (bottleneck, hops) is *not*
+    /// correct, because that key is not preserved when paths are extended.
+    fn rate(&self, from: &str, to: &str) -> Option<crate::Num> {
         // Identity case: converting a commodity to itself
-        if commodity == currency {
+        if from == to {
             tracing::debug!("same commodity and currency, returning 1.0");
             return Some(num_traits::one());
         }
 
         tracing::debug!("searching for most reliable exchange path");
 
-        let mut visited: HashSet<String> = HashSet::new();
-        let mut heap: BinaryHeap<ExchangePath> = BinaryHeap::new();
+        let Some(bottleneck) = self.widest_bottleneck(from, to) else {
+            tracing::warn!("no exchange path found between commodities");
+            return None;
+        };
 
-        // Seed the heap with the starting commodity
-        heap.push(ExchangePath {
-            node: commodity.clone(),
-            rate: num_traits::one(),
-            oldest_edge_date: chrono::NaiveDateTime::MAX,
-            hop_count: 0,
-        });
+        let (rate, hop_count) = self.shortest_path_rate(from, to, bottleneck)?;
+        tracing::debug!(
+            ?rate,
+            oldest_edge_date = %bottleneck,
+            hop_count = hop_count,
+            "found most reliable exchange path"
+        );
+        Some(rate)
+    }
 
-        while let Some(ExchangePath {
-            node,
-            rate,
-            oldest_edge_date,
-            hop_count,
-        }) = heap.pop()
-        {
-            // Goal check
-            if &node == currency {
-                tracing::debug!(
-                    ?rate,
-                    oldest_edge_date = %oldest_edge_date,
-                    hop_count = hop_count,
-                    "found most reliable exchange path"
-                );
-                return Some(rate);
+    /// Phase 1: the most recent "oldest edge date" over all paths `from` -> `to`.
+    fn widest_bottleneck<'a>(&'a self, from: &'a str, to: &str) -> Option<NaiveDateTime> {
+        let mut best: HashMap<&str, NaiveDateTime> = HashMap::from([(from, NaiveDateTime::MAX)]);
+        let mut heap = BinaryHeap::from([(NaiveDateTime::MAX, from)]);
+
+        while let Some((date, node)) = heap.pop() {
+            if node == to {
+                return Some(date);
             }
-
-            // Skip if already processed
-            if !visited.insert(node.clone()) {
+            // Stale heap entry: a better bottleneck to this node was already found
+            if best.get(node).is_some_and(|&b| b > date) {
                 continue;
             }
-
-            // Explore neighbors
-            if let Some(neighbors) = self.graph.get(&node) {
-                for (next, (edge_rate, edge_date)) in neighbors {
-                    if !visited.contains(next) {
-                        heap.push(ExchangePath {
-                            node: next.clone(),
-                            rate: rate * edge_rate,
-                            oldest_edge_date: oldest_edge_date.min(*edge_date),
-                            hop_count: hop_count + 1,
-                        });
-                    }
+            for (next, &(_, edge_date)) in self.graph.get(node).into_iter().flatten() {
+                let candidate = date.min(edge_date);
+                if best.get(next.as_str()).is_none_or(|&b| candidate > b) {
+                    best.insert(next, candidate);
+                    heap.push((candidate, next));
                 }
             }
         }
-
-        tracing::warn!("no exchange path found between commodities");
         None
     }
-}
 
-/// Represents a potential conversion path in the priority queue.
-#[derive(Debug, Clone)]
-struct ExchangePath {
-    node: String,
-    rate: crate::Num,
-    /// The bottleneck date: the timestamp of the oldest price used in this path.
-    oldest_edge_date: chrono::NaiveDateTime,
-    /// Number of conversions (steps) in the path.
-    hop_count: usize,
-}
+    /// Phase 2: rate along the fewest-hop path using only edges dated `>= min_date`.
+    fn shortest_path_rate(
+        &self,
+        from: &str,
+        to: &str,
+        min_date: NaiveDateTime,
+    ) -> Option<(crate::Num, usize)> {
+        let mut visited: HashSet<&str> = HashSet::from([from]);
+        let mut queue: VecDeque<(&str, crate::Num, usize)> =
+            VecDeque::from([(from, num_traits::one(), 0)]);
 
-/// Custom ordering for the priority queue:
-/// 1. Prefer paths where the `oldest_edge_date` is later (more recent data).
-/// 2. If dates are equal, prefer paths with fewer hops (shorter distance).
-impl Ord for ExchangePath {
-    fn cmp(&self, other: &Self) -> Ordering {
-        match self.oldest_edge_date.cmp(&other.oldest_edge_date) {
-            Ordering::Equal => other.hop_count.cmp(&self.hop_count),
-            ord => ord,
+        while let Some((node, rate, hop_count)) = queue.pop_front() {
+            if node == to {
+                return Some((rate, hop_count));
+            }
+            for (next, &(edge_rate, edge_date)) in self.graph.get(node).into_iter().flatten() {
+                if edge_date >= min_date && visited.insert(next.as_str()) {
+                    queue.push_back((next, rate * edge_rate, hop_count + 1));
+                }
+            }
         }
-    }
-}
-
-impl PartialOrd for ExchangePath {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Eq for ExchangePath {}
-
-impl PartialEq for ExchangePath {
-    fn eq(&self, other: &Self) -> bool {
-        self.node == other.node
-            && self.rate == other.rate
-            && self.oldest_edge_date == other.oldest_edge_date
-            && self.hop_count == other.hop_count
+        None
     }
 }
 
@@ -280,6 +280,91 @@ mod tests {
     use crate::Book;
 
     use super::*;
+
+    mod graph {
+        use chrono::NaiveDate;
+
+        use super::*;
+
+        fn n(x: i32) -> crate::Num {
+            #[cfg(not(feature = "decimal"))]
+            return f64::from(x);
+            #[cfg(feature = "decimal")]
+            return Decimal::from(x);
+        }
+
+        fn day(d: u32) -> NaiveDateTime {
+            NaiveDate::from_ymd_opt(2024, 1, d)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap()
+        }
+
+        fn exchange(prices: &[(&str, &str, i32, u32)]) -> Exchange {
+            let mut graph = Graph::new();
+            for &(from, to, rate, d) in prices {
+                upsert_edge(&mut graph, from, to, n(rate), day(d));
+                upsert_edge(&mut graph, to, from, n(1) / n(rate), day(d));
+            }
+            Exchange { graph }
+        }
+
+        #[test]
+        fn freshest_bottleneck_wins() {
+            // S-X directly is stale (day 5); S-A-B-C-X is fresh (day 10)
+            let ex = exchange(&[
+                ("S", "A", 2, 10),
+                ("A", "B", 1, 10),
+                ("B", "C", 1, 10),
+                ("C", "X", 1, 10),
+                ("S", "X", 1, 5),
+            ]);
+            assert_eq!(ex.rate("S", "X"), Some(n(2)));
+        }
+
+        #[test]
+        fn equal_bottleneck_prefers_fewer_hops() {
+            // Both S->T paths are bottlenecked by X-T (day 1), so the 2-hop
+            // path S-X-T must win over the 5-hop path through A, B, C.
+            // A single lexicographic Dijkstra returned 6 here.
+            let ex = exchange(&[
+                ("S", "A", 2, 10),
+                ("A", "B", 1, 10),
+                ("B", "C", 1, 10),
+                ("C", "X", 1, 10),
+                ("S", "X", 1, 5),
+                ("X", "T", 3, 1),
+            ]);
+            assert_eq!(ex.rate("S", "T"), Some(n(3)));
+        }
+
+        #[test]
+        fn identity_and_unreachable() {
+            let ex = exchange(&[("S", "A", 2, 1), ("B", "C", 2, 1)]);
+            assert_eq!(ex.rate("S", "S"), Some(n(1)));
+            assert_eq!(ex.rate("Z", "Z"), Some(n(1)));
+            assert_eq!(ex.rate("S", "C"), None);
+            assert_eq!(ex.rate("S", "Z"), None);
+        }
+
+        #[test]
+        fn newer_price_replaces_older_edge() {
+            let ex = exchange(&[("S", "A", 2, 1), ("S", "A", 4, 3), ("S", "A", 8, 2)]);
+            assert_eq!(ex.rate("S", "A"), Some(n(4)));
+        }
+
+        #[test]
+        fn invalid_rates() {
+            assert!(is_valid_rate(n(1)));
+            assert!(!is_valid_rate(n(0)));
+            assert!(!is_valid_rate(n(-1)));
+            #[cfg(not(feature = "decimal"))]
+            {
+                assert!(!is_valid_rate(f64::NAN));
+                assert!(!is_valid_rate(f64::INFINITY));
+            }
+        }
+    }
 
     #[cfg(feature = "sqlite")]
     mod sqlite {
