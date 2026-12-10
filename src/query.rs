@@ -57,6 +57,22 @@ pub trait Query:
     }
 }
 
+/// Keeps the accounts whose name contains `needle`, ignoring case (Unicode-aware).
+///
+/// Every backend's `contains_name_ignore_case` goes through this, so they all
+/// agree on what matches; SQL `LIKE` would treat `%`/`_` in the input as
+/// wildcards and, in `SQLite`, only folds ASCII case.
+pub(crate) fn filter_name_contains_ignore_case<T: AccountT>(
+    accounts: Vec<T>,
+    needle: &str,
+) -> Vec<T> {
+    let needle = needle.to_lowercase();
+    accounts
+        .into_iter()
+        .filter(|a| a.name().to_lowercase().contains(&needle))
+        .collect()
+}
+
 pub trait AccountQ {
     type Item: AccountT;
 
@@ -214,6 +230,77 @@ mod tests {
     use tokio::sync::OnceCell;
 
     use super::*;
+
+    mod name_filter {
+        use super::*;
+
+        struct Named(&'static str);
+
+        #[allow(clippy::unnecessary_literal_bound)]
+        impl AccountT for Named {
+            fn guid(&self) -> &str {
+                ""
+            }
+            fn name(&self) -> &str {
+                self.0
+            }
+            fn account_type(&self) -> &str {
+                ""
+            }
+            fn commodity_guid(&self) -> &str {
+                ""
+            }
+            fn commodity_scu(&self) -> i64 {
+                0
+            }
+            fn non_std_scu(&self) -> bool {
+                false
+            }
+            fn parent_guid(&self) -> &str {
+                ""
+            }
+            fn code(&self) -> &str {
+                ""
+            }
+            fn description(&self) -> &str {
+                ""
+            }
+            fn hidden(&self) -> bool {
+                false
+            }
+            fn placeholder(&self) -> bool {
+                false
+            }
+        }
+
+        fn search(needle: &str) -> Vec<&'static str> {
+            let accounts = vec![
+                Named("Assets"),
+                Named("a_b"),
+                Named("axb"),
+                Named("100% Bond"),
+                Named("Ärzte"),
+                Named("台股"),
+            ];
+            filter_name_contains_ignore_case(accounts, needle)
+                .into_iter()
+                .map(|a| a.0)
+                .collect()
+        }
+
+        #[test]
+        fn wildcards_are_literal() {
+            assert_eq!(search("_"), vec!["a_b"]);
+            assert_eq!(search("%"), vec!["100% Bond"]);
+        }
+
+        #[test]
+        fn case_is_ignored_beyond_ascii() {
+            assert_eq!(search("aS"), vec!["Assets"]);
+            assert_eq!(search("ärz"), vec!["Ärzte"]);
+            assert_eq!(search("台"), vec!["台股"]);
+        }
+    }
 
     #[cfg(feature = "sqlite")]
     mod sqlite {

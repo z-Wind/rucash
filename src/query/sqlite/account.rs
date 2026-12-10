@@ -7,7 +7,7 @@ use tracing::instrument;
 
 use super::SQLiteQuery;
 use crate::error::Error;
-use crate::query::{AccountQ, AccountT};
+use crate::query::{AccountQ, AccountT, filter_name_contains_ignore_case};
 
 #[allow(clippy::struct_field_names)]
 #[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Hash)]
@@ -242,30 +242,9 @@ impl AccountQ for SQLiteQuery {
 
     #[instrument(skip(self))]
     async fn contains_name_ignore_case(&self, name: &str) -> Result<Vec<Self::Item>, Error> {
-        let pool = self.pool.clone();
-        let pattern = format!("%{name}%");
-
-        tokio::task::spawn_blocking(move || {
-            tracing::debug!("searching accounts with name pattern from sqlite");
-
-            let conn = pool.get()?;
-
-            let sql = format!("{SEL}\nWHERE name LIKE ?");
-            let mut stmt = conn
-                .prepare_cached(&sql)
-                .inspect_err(|e| tracing::error!("failed to prepare statement: {e}"))?;
-
-            let rows = stmt.query_map([pattern], |row| Self::Item::try_from(row))?;
-
-            let items = rows
-                .collect::<Result<Vec<_>, _>>()
-                .inspect_err(|e| tracing::error!("failed to collect rows: {e}"))?;
-
-            tracing::debug!(count = items.len(), "accounts found matching name pattern");
-            Ok(items)
-        })
-        .await
-        .map_err(|e| Error::Internal(format!("Join error: {e}")))?
+        // Filtered in Rust rather than with LIKE so every backend matches the same way.
+        let accounts = AccountQ::all(self).await?;
+        Ok(filter_name_contains_ignore_case(accounts, name))
     }
 }
 

@@ -6,7 +6,7 @@ use tracing::instrument;
 
 use super::XMLQuery;
 use crate::error::Error;
-use crate::query::{AccountQ, AccountT};
+use crate::query::{AccountQ, AccountT, filter_name_contains_ignore_case};
 
 #[allow(clippy::struct_field_names)]
 #[derive(Default, Clone, Debug, Eq, PartialEq, PartialOrd, Hash)]
@@ -249,18 +249,8 @@ impl AccountQ for XMLQuery {
 
     #[instrument(skip(self))]
     async fn contains_name_ignore_case(&self, name: &str) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("searching accounts with name pattern from xml");
-        let map = self
-            .accounts_map()
-            .inspect_err(|e| tracing::error!("failed to get account map: {e}"))?;
-
-        let result: Vec<_> = map
-            .values()
-            .filter(|x| x.name.to_lowercase().contains(&name.to_lowercase()))
-            .map(|x| (**x).clone())
-            .collect();
-        tracing::debug!(count = result.len(), "accounts found matching name pattern");
-        Ok(result)
+        let accounts = AccountQ::all(self).await?;
+        Ok(filter_name_contains_ignore_case(accounts, name))
     }
 }
 

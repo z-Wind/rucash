@@ -6,7 +6,7 @@ use tracing::instrument;
 
 use crate::error::Error;
 use crate::query::postgresql::PostgreSQLQuery;
-use crate::query::{AccountQ, AccountT};
+use crate::query::{AccountQ, AccountT, filter_name_contains_ignore_case};
 
 #[allow(clippy::struct_field_names)]
 #[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Hash, sqlx::FromRow)]
@@ -133,16 +133,9 @@ impl AccountQ for PostgreSQLQuery {
 
     #[instrument(skip(self))]
     async fn contains_name_ignore_case(&self, name: &str) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("searching accounts with name pattern from postgresql");
-        let name = format!("%{name}%");
-        sqlx::query_as(AssertSqlSafe(format!(
-            "{SEL}\nWHERE LOWER(name) LIKE LOWER($1)"
-        )))
-        .bind(name)
-        .fetch_all(&self.pool)
-        .await
-        .inspect_err(|e| tracing::error!("failed to execute query: {e}"))
-        .map_err(std::convert::Into::into)
+        // Filtered in Rust rather than with LIKE so every backend matches the same way.
+        let accounts = AccountQ::all(self).await?;
+        Ok(filter_name_contains_ignore_case(accounts, name))
     }
 }
 
