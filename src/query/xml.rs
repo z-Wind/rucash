@@ -7,7 +7,6 @@ pub(crate) mod transaction;
 use flate2::read::GzDecoder;
 use roxmltree::Document;
 use std::collections::HashMap;
-use std::fs::File;
 use std::io::Read;
 use std::num::NonZeroI64;
 use std::path::{Path, PathBuf};
@@ -66,7 +65,7 @@ pub struct XMLQuery {
 }
 
 impl XMLQuery {
-    /// read gnucash xml file in gzip
+    /// Opens a `GnuCash` XML file, gzip-compressed or not.
     #[instrument]
     pub fn new(path: &str) -> Result<Self, Error> {
         tracing::debug!("opening gnucash xml file");
@@ -116,19 +115,25 @@ impl XMLQuery {
         })
     }
 
+    /// Reads the file, transparently decompressing it if it is gzipped
+    /// (`GnuCash` compresses by default, but it can be turned off).
     #[instrument(skip(file_path), fields(path = %file_path.display()))]
     fn gnucash_data(file_path: &Path) -> Result<String, Error> {
-        tracing::debug!("opening gzip file");
-        let f =
-            File::open(file_path).inspect_err(|e| tracing::error!("failed to open file: {e}"))?;
-        let mut d = GzDecoder::new(f);
+        const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
+
+        let raw = std::fs::read(file_path)
+            .inspect_err(|e| tracing::error!("failed to read file: {e}"))?;
+        if !raw.starts_with(&GZIP_MAGIC) {
+            return String::from_utf8(raw).map_err(|e| {
+                tracing::error!("file is neither gzip nor UTF-8 text: {e}");
+                Error::IO(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+            });
+        }
+
         let mut data = String::new();
-
-        tracing::debug!("decompressing gzip data");
-        d.read_to_string(&mut data)
+        GzDecoder::new(raw.as_slice())
+            .read_to_string(&mut data)
             .inspect_err(|e| tracing::error!("failed to decompress data: {e}"))?;
-
-        tracing::debug!(size = data.len(), "gnucash data loaded");
         Ok(data)
     }
 
@@ -327,7 +332,10 @@ impl XMLQuery {
                 .write()
                 .map_err(|e| Error::Internal(format!("Cache write lock poisoned: {e}")))?;
 
-            if new_cache.file_modified_time <= cache_lock.file_modified_time {
+            // Another thread may have loaded the same version meanwhile. Compare
+            // with `==` rather than `<=`: a file restored from a backup has an
+            // older mtime and must still replace the cache.
+            if new_cache.file_modified_time == cache_lock.file_modified_time {
                 return Ok(());
             }
 
@@ -384,6 +392,59 @@ mod tests {
     use test_log::test;
 
     use super::*;
+
+    /// Copies the sample book to a fresh temp file, optionally decompressed.
+    fn temp_sample(name: &str, decompress: bool) -> PathBuf {
+        let src = PathBuf::from(format!(
+            "{}/tests/db/xml/complex_sample.gnucash",
+            env!("CARGO_MANIFEST_DIR")
+        ));
+        let dir = std::env::temp_dir().join(format!("rucash-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dst = dir.join("book.gnucash");
+        if decompress {
+            std::fs::write(&dst, XMLQuery::gnucash_data(&src).unwrap()).unwrap();
+        } else {
+            std::fs::copy(&src, &dst).unwrap();
+        }
+        dst
+    }
+
+    #[test]
+    fn test_uncompressed_file() {
+        let path = temp_sample("plain", true);
+        let plain = XMLQuery::new(path.to_str().unwrap()).unwrap();
+        let gz = XMLQuery::new(&format!(
+            "{}/tests/db/xml/complex_sample.gnucash",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let count = |q: &XMLQuery| q.cache.read().unwrap().accounts.len();
+        assert_eq!(count(&plain), count(&gz));
+        assert!(count(&plain) > 0);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn test_cache_reloads_when_mtime_goes_backwards() {
+        let path = temp_sample("mtime", false);
+        let query = XMLQuery::new(path.to_str().unwrap()).unwrap();
+        let mtime = |q: &XMLQuery| q.cache.read().unwrap().file_modified_time;
+        let original = mtime(&query);
+
+        // e.g. the file was restored from a backup
+        let older = original - std::time::Duration::from_hours(1);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(older)
+            .unwrap();
+        query.update_cache().unwrap();
+        assert_eq!(mtime(&query), older);
+
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 
     #[test]
     fn test_parse_timestamp_applies_offset() {
