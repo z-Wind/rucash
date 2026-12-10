@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use tracing::instrument;
 
+use super::wrap_all;
 use crate::book::Book;
 use crate::error::Error;
 use crate::model::{Account, Price, Transaction};
@@ -47,102 +48,50 @@ where
 
     #[instrument(skip(self), fields(commodity_guid = %self.guid, commodity_mnemonic = %self.mnemonic))]
     pub async fn accounts(&self) -> Result<Vec<Account<Q>>, Error> {
-        tracing::debug!("fetching accounts for commodity");
-        let accounts = AccountQ::commodity(&*self.query, &self.guid)
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch accounts: {e}"))?;
-        let result: Vec<_> = accounts
-            .into_iter()
-            .map(|x| Account::from_with_query(&x, self.query.clone()))
-            .collect();
-        tracing::debug!(count = result.len(), "accounts fetched for commodity");
-        Ok(result)
+        let items = AccountQ::commodity(&*self.query, &self.guid).await?;
+        Ok(wrap_all(&items, &self.query, Account::from_with_query))
     }
 
     #[instrument(skip(self), fields(commodity_guid = %self.guid, commodity_mnemonic = %self.mnemonic))]
     pub async fn transactions(&self) -> Result<Vec<Transaction<Q>>, Error> {
-        tracing::debug!("fetching transactions for commodity");
-        let transactions = TransactionQ::currency(&*self.query, &self.guid)
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch transactions: {e}"))?;
-        let result: Vec<_> = transactions
-            .into_iter()
-            .map(|x| Transaction::from_with_query(&x, self.query.clone()))
-            .collect();
-        tracing::debug!(count = result.len(), "transactions fetched for commodity");
-        Ok(result)
+        let items = TransactionQ::currency(&*self.query, &self.guid).await?;
+        Ok(wrap_all(&items, &self.query, Transaction::from_with_query))
     }
 
     #[instrument(skip(self), fields(commodity_guid = %self.guid))]
     pub async fn as_commodity_prices(&self) -> Result<Vec<Price<Q>>, Error> {
-        tracing::debug!("fetching prices where this is the commodity");
-        let prices = PriceQ::commodity(&*self.query, &self.guid)
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch prices: {e}"))?;
-        let result: Vec<_> = prices
-            .into_iter()
-            .map(|x| Price::from_with_query(&x, self.query.clone()))
-            .collect();
-        tracing::debug!(count = result.len(), "commodity prices fetched");
-        Ok(result)
+        let items = PriceQ::commodity(&*self.query, &self.guid).await?;
+        Ok(wrap_all(&items, &self.query, Price::from_with_query))
     }
 
     #[instrument(skip(self), fields(commodity_guid = %self.guid))]
     pub async fn as_currency_prices(&self) -> Result<Vec<Price<Q>>, Error> {
-        tracing::debug!("fetching prices where this is the currency");
-        let prices = PriceQ::currency(&*self.query, &self.guid)
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch prices: {e}"))?;
-        let result: Vec<_> = prices
-            .into_iter()
-            .map(|x| Price::from_with_query(&x, self.query.clone()))
-            .collect();
-        tracing::debug!(count = result.len(), "currency prices fetched");
-        Ok(result)
+        let items = PriceQ::currency(&*self.query, &self.guid).await?;
+        Ok(wrap_all(&items, &self.query, Price::from_with_query))
     }
 
     #[instrument(skip(self), fields(commodity_guid = %self.guid))]
     pub async fn as_commodity_or_currency_prices(&self) -> Result<Vec<Price<Q>>, Error> {
-        tracing::debug!("fetching prices where this is commodity or currency");
-        let prices = PriceQ::commodity_or_currency(&*self.query, &self.guid)
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch prices: {e}"))?;
-        let result: Vec<_> = prices
-            .into_iter()
-            .map(|x| Price::from_with_query(&x, self.query.clone()))
-            .collect();
-        tracing::debug!(count = result.len(), "all related prices fetched");
-        Ok(result)
+        let items = PriceQ::commodity_or_currency(&*self.query, &self.guid).await?;
+        Ok(wrap_all(&items, &self.query, Price::from_with_query))
     }
 
+    /// How much `currency` one unit of this commodity sells for.
     #[instrument(skip(self, currency, book), fields(
         from_mnemonic = %self.mnemonic,
         to_mnemonic = %currency.mnemonic
     ))]
     pub async fn sell(&self, currency: &Self, book: &Book<Q>) -> Option<crate::Num> {
-        tracing::debug!("selling commodity to currency");
-        let result = book.exchange(self, currency).await;
-        if result.is_some() {
-            tracing::debug!(?result, "sell exchange rate found");
-        } else {
-            tracing::warn!("no sell exchange rate available");
-        }
-        result
+        book.exchange(self, currency).await
     }
 
+    /// How much of this currency it costs to buy one unit of `commodity`.
     #[instrument(skip(self, commodity, book), fields(
         buying_mnemonic = %commodity.mnemonic,
         with_mnemonic = %self.mnemonic
     ))]
     pub async fn buy(&self, commodity: &Self, book: &Book<Q>) -> Option<crate::Num> {
-        tracing::debug!("buying commodity with currency");
-        let result = commodity.sell(self, book).await;
-        if result.is_some() {
-            tracing::debug!(?result, "buy exchange rate found");
-        } else {
-            tracing::warn!("no buy exchange rate available");
-        }
-        result
+        commodity.sell(self, book).await
     }
 }
 

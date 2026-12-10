@@ -2,6 +2,7 @@ use chrono::NaiveDateTime;
 use std::sync::Arc;
 use tracing::instrument;
 
+use super::{required, wrap_all};
 use crate::error::Error;
 use crate::model::{Commodity, Split};
 use crate::query::{CommodityQ, Query, SplitQ, TransactionT};
@@ -40,43 +41,15 @@ where
 
     #[instrument(skip(self), fields(transaction_guid = %self.guid, currency_guid = %self.currency_guid))]
     pub async fn currency(&self) -> Result<Commodity<Q>, Error> {
-        if self.currency_guid.is_empty() {
-            tracing::error!("currency guid is empty");
-            return Err(Error::GuidNotFound {
-                model: "Commodity".to_string(),
-                guid: self.currency_guid.clone(),
-            });
-        }
-
-        tracing::debug!("fetching currency for transaction");
-        let currency = CommodityQ::guid(&*self.query, &self.currency_guid)
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch currency: {e}"))?;
-
-        if let Some(c) = currency {
-            tracing::debug!("currency found for transaction");
-            Ok(Commodity::from_with_query(&c, self.query.clone()))
-        } else {
-            tracing::error!("currency not found");
-            Err(Error::GuidNotFound {
-                model: "Commodity".to_string(),
-                guid: self.currency_guid.clone(),
-            })
-        }
+        let guid = &self.currency_guid;
+        let item = required("Commodity", guid, CommodityQ::guid(&*self.query, guid)).await?;
+        Ok(Commodity::from_with_query(&item, self.query.clone()))
     }
 
     #[instrument(skip(self), fields(transaction_guid = %self.guid))]
     pub async fn splits(&self) -> Result<Vec<Split<Q>>, Error> {
-        tracing::debug!("fetching splits for transaction");
-        let splits = SplitQ::transaction(&*self.query, &self.guid)
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch splits: {e}"))?;
-        let result: Vec<_> = splits
-            .into_iter()
-            .map(|x| Split::from_with_query(&x, self.query.clone()))
-            .collect();
-        tracing::debug!(count = result.len(), "splits fetched for transaction");
-        Ok(result)
+        let items = SplitQ::transaction(&*self.query, &self.guid).await?;
+        Ok(wrap_all(&items, &self.query, Split::from_with_query))
     }
 }
 

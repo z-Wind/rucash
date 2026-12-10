@@ -2,6 +2,7 @@ use chrono::NaiveDateTime;
 use std::sync::Arc;
 use tracing::instrument;
 
+use super::required;
 use crate::error::Error;
 use crate::model::Commodity;
 use crate::query::{CommodityQ, PriceT, Query};
@@ -42,55 +43,16 @@ where
 
     #[instrument(skip(self), fields(price_guid = %self.guid, commodity_guid = %self.commodity_guid))]
     pub async fn commodity(&self) -> Result<Commodity<Q>, Error> {
-        if self.commodity_guid.is_empty() {
-            tracing::error!("commodity guid is empty");
-            return Err(Error::GuidNotFound {
-                model: "Commodity".to_string(),
-                guid: self.commodity_guid.clone(),
-            });
-        }
-
-        tracing::debug!("fetching commodity for price");
-        let commodity = CommodityQ::guid(&*self.query, &self.commodity_guid)
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch commodity: {e}"))?;
-        if let Some(c) = commodity {
-            tracing::debug!("commodity found for price");
-            Ok(Commodity::from_with_query(&c, self.query.clone()))
-        } else {
-            tracing::warn!("commodity not found");
-            Err(Error::GuidNotFound {
-                model: "Commodity".to_string(),
-                guid: self.commodity_guid.clone(),
-            })
-        }
+        let guid = &self.commodity_guid;
+        let item = required("Commodity", guid, CommodityQ::guid(&*self.query, guid)).await?;
+        Ok(Commodity::from_with_query(&item, self.query.clone()))
     }
 
     #[instrument(skip(self), fields(price_guid = %self.guid, currency_guid = %self.currency_guid))]
     pub async fn currency(&self) -> Result<Commodity<Q>, Error> {
-        if self.currency_guid.is_empty() {
-            tracing::error!("currency guid is empty");
-            return Err(Error::GuidNotFound {
-                model: "Commodity".to_string(),
-                guid: self.currency_guid.clone(),
-            });
-        }
-
-        tracing::debug!("fetching currency for price");
-        let currency = CommodityQ::guid(&*self.query, &self.currency_guid)
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch currency: {e}"))?;
-
-        if let Some(c) = currency {
-            tracing::debug!("currency found for price");
-            Ok(Commodity::from_with_query(&c, self.query.clone()))
-        } else {
-            tracing::error!("currency not found");
-            Err(Error::GuidNotFound {
-                model: "Commodity".to_string(),
-                guid: self.currency_guid.clone(),
-            })
-        }
+        let guid = &self.currency_guid;
+        let item = required("Commodity", guid, CommodityQ::guid(&*self.query, guid)).await?;
+        Ok(Commodity::from_with_query(&item, self.query.clone()))
     }
 }
 

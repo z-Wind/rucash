@@ -2,6 +2,7 @@ use chrono::NaiveDateTime;
 use std::sync::Arc;
 use tracing::instrument;
 
+use super::required;
 use crate::error::Error;
 use crate::model::{Account, Transaction};
 use crate::query::{AccountQ, Query, SplitT, TransactionQ};
@@ -102,56 +103,16 @@ where
 
     #[instrument(skip(self), fields(split_guid = %self.guid, tx_guid = %self.tx_guid))]
     pub async fn transaction(&self) -> Result<Transaction<Q>, Error> {
-        if self.tx_guid.is_empty() {
-            tracing::error!("transaction guid is empty");
-            return Err(Error::GuidNotFound {
-                model: "Transaction".to_string(),
-                guid: self.tx_guid.clone(),
-            });
-        }
-
-        tracing::debug!("fetching transaction for split");
-        let transaction = TransactionQ::guid(&*self.query, &self.tx_guid)
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch transaction: {e}"))?;
-
-        if let Some(t) = transaction {
-            tracing::debug!("transaction found for split");
-            Ok(Transaction::from_with_query(&t, self.query.clone()))
-        } else {
-            tracing::error!("transaction not found");
-            Err(Error::GuidNotFound {
-                model: "Transaction".to_string(),
-                guid: self.tx_guid.clone(),
-            })
-        }
+        let guid = &self.tx_guid;
+        let item = required("Transaction", guid, TransactionQ::guid(&*self.query, guid)).await?;
+        Ok(Transaction::from_with_query(&item, self.query.clone()))
     }
 
     #[instrument(skip(self), fields(split_guid = %self.guid, account_guid = %self.account_guid))]
     pub async fn account(&self) -> Result<Account<Q>, Error> {
-        if self.account_guid.is_empty() {
-            tracing::error!("account guid is empty");
-            return Err(Error::GuidNotFound {
-                model: "Account".to_string(),
-                guid: self.account_guid.clone(),
-            });
-        }
-
-        tracing::debug!("fetching account for split");
-        let account = AccountQ::guid(&*self.query, &self.account_guid)
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch account: {e}"))?;
-
-        if let Some(a) = account {
-            tracing::debug!("account found for split");
-            Ok(Account::from_with_query(&a, self.query.clone()))
-        } else {
-            tracing::error!("account not found");
-            Err(Error::GuidNotFound {
-                model: "Account".to_string(),
-                guid: self.account_guid.clone(),
-            })
-        }
+        let guid = &self.account_guid;
+        let item = required("Account", guid, AccountQ::guid(&*self.query, guid)).await?;
+        Ok(Account::from_with_query(&item, self.query.clone()))
     }
 }
 

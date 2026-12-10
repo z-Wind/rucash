@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use tracing::instrument;
 
+use super::{required, wrap_all};
 use crate::Book;
 use crate::error::Error;
 use crate::model::{Commodity, Split};
@@ -51,145 +52,68 @@ where
 
     #[instrument(skip(self), fields(account_guid = %self.guid, account_name = %self.name))]
     pub async fn splits(&self) -> Result<Vec<Split<Q>>, Error> {
-        tracing::debug!("fetching splits for account");
-        let splits = SplitQ::account(&*self.query, &self.guid)
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch splits: {e}"))?;
-        let result: Vec<_> = splits
-            .into_iter()
-            .map(|x| Split::from_with_query(&x, self.query.clone()))
-            .collect();
-        tracing::debug!(count = result.len(), "splits fetched for account");
-        Ok(result)
+        let items = SplitQ::account(&*self.query, &self.guid).await?;
+        Ok(wrap_all(&items, &self.query, Split::from_with_query))
     }
 
+    /// The parent account, or `None` for a top-level account (or a dangling parent).
     #[instrument(skip(self), fields(account_guid = %self.guid, parent_guid = %self.parent_guid))]
     pub async fn parent(&self) -> Result<Option<Account<Q>>, Error> {
         if self.parent_guid.is_empty() {
-            tracing::debug!("no parent guid, returning None");
             return Ok(None);
         }
-
-        tracing::debug!("fetching parent account");
-        let account = AccountQ::guid(&*self.query, &self.parent_guid)
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch parent account: {e}"))?;
-
-        if let Some(a) = account {
-            tracing::debug!("parent account found");
-            Ok(Some(Account::from_with_query(&a, self.query.clone())))
-        } else {
+        let item = AccountQ::guid(&*self.query, &self.parent_guid).await?;
+        if item.is_none() {
             tracing::warn!("parent account not found");
-            Ok(None)
         }
+        Ok(item.map(|a| Account::from_with_query(&a, self.query.clone())))
     }
 
     #[instrument(skip(self), fields(account_guid = %self.guid))]
     pub async fn children(&self) -> Result<Vec<Account<Q>>, Error> {
-        tracing::debug!("fetching children accounts");
-        let accounts = AccountQ::parent(&*self.query, &self.guid)
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch children accounts: {e}"))?;
-        let result: Vec<_> = accounts
-            .into_iter()
-            .map(|x| Account::from_with_query(&x, self.query.clone()))
-            .collect();
-        tracing::debug!(count = result.len(), "children accounts fetched");
-        Ok(result)
+        let items = AccountQ::parent(&*self.query, &self.guid).await?;
+        Ok(wrap_all(&items, &self.query, Account::from_with_query))
     }
 
     #[instrument(skip(self), fields(commodity_guid = %self.commodity_guid))]
     pub async fn commodity(&self) -> Result<Commodity<Q>, Error> {
-        if self.commodity_guid.is_empty() {
-            tracing::error!("commodity guid is empty");
-            return Err(Error::GuidNotFound {
-                model: "Commodity".to_string(),
-                guid: self.commodity_guid.clone(),
-            });
-        }
-
-        tracing::debug!("fetching commodity for account");
-        let commodity = CommodityQ::guid(&*self.query, &self.commodity_guid)
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch commodity: {e}"))?;
-        if let Some(c) = commodity {
-            tracing::debug!("commodity found");
-            Ok(Commodity::from_with_query(&c, self.query.clone()))
-        } else {
-            tracing::warn!("commodity not found");
-            Err(Error::GuidNotFound {
-                model: "Commodity".to_string(),
-                guid: self.commodity_guid.clone(),
-            })
-        }
+        let guid = &self.commodity_guid;
+        let item = required("Commodity", guid, CommodityQ::guid(&*self.query, guid)).await?;
+        Ok(Commodity::from_with_query(&item, self.query.clone()))
     }
 
-    #[instrument(skip(self, currency, book), fields(
-        account_guid = %self.guid,
-        account_name = %self.name,
-        currency_mnemonic = %currency.mnemonic
-    ))]
-    async fn balance_into_currency<'a>(
-        &'a self,
-        currency: &'a Commodity<Q>,
-        book: &'a Book<Q>,
-    ) -> Result<crate::Num, Error> {
-        tracing::debug!("calculating balance into currency");
-
-        let splits = self
-            .splits()
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch splits: {e}"))?;
-        let mut net: crate::Num = splits.iter().map(|s| s.quantity).sum();
-
-        tracing::debug!(
-            ?net,
-            split_count = splits.len(),
-            "calculated net from splits"
-        );
-
-        let commodity = self
-            .commodity()
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch commodity: {e}"))?;
-
-        let children = self
-            .children()
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch children: {e}"))?;
-        tracing::debug!(
-            children_count = children.len(),
-            "processing children balances"
-        );
-
-        for child in children {
-            let child_net = Box::pin(child.balance_into_currency(&commodity, book))
-                .await
-                .inspect_err(|e| tracing::error!(child_account = %child.name, "failed to calculate child balance: {e}"))?;
-            net += child_net;
-        }
-
-        let rate = commodity.sell(currency, book).await.ok_or_else(|| {
-            tracing::error!(
-                from = %commodity.mnemonic,
-                to = %currency.mnemonic,
-                "No exchange rate available for currency conversion"
-            );
-            Error::NoExchangeRate {
-                from: commodity.mnemonic.clone(),
-                to: currency.mnemonic.clone(),
-            }
-        })?;
-
-        let result = net * rate;
-        tracing::debug!(?result, ?rate, "balance calculated in currency");
-        Ok(result)
-    }
-
+    /// Balance of this account and all its descendants, in this account's commodity.
     #[instrument(skip(self, book), fields(account_guid = %self.guid, account_name = %self.name))]
     pub async fn balance(&self, book: &Book<Q>) -> Result<crate::Num, Error> {
         let commodity = self.commodity().await?;
-        self.balance_into_currency(&commodity, book).await
+        self.balance_in(&commodity, &commodity, book).await
+    }
+
+    /// Balance of this subtree converted into `target`; `own` is this account's commodity.
+    async fn balance_in(
+        &self,
+        own: &Commodity<Q>,
+        target: &Commodity<Q>,
+        book: &Book<Q>,
+    ) -> Result<crate::Num, Error> {
+        let mut net: crate::Num = self.splits().await?.iter().map(|s| s.quantity).sum();
+
+        for child in self.children().await? {
+            let child_commodity = child.commodity().await?;
+            net += Box::pin(child.balance_in(&child_commodity, own, book)).await?;
+        }
+
+        if own.guid == target.guid {
+            return Ok(net);
+        }
+        let rate = own
+            .sell(target, book)
+            .await
+            .ok_or_else(|| Error::NoExchangeRate {
+                from: own.mnemonic.clone(),
+                to: target.mnemonic.clone(),
+            })?;
+        Ok(net * rate)
     }
 }
 
@@ -354,7 +278,7 @@ mod tests {
         }
 
         #[test(tokio::test)]
-        async fn test_balance_into_currency() {
+        async fn test_balance_in() {
             let query = setup().await;
             let book = Book::new(query).await.unwrap();
             let account = book
@@ -368,7 +292,7 @@ mod tests {
             assert_approx_eq!(
                 f64,
                 account
-                    .balance_into_currency(&commodity, &book)
+                    .balance_in(&commodity, &commodity, &book)
                     .await
                     .unwrap(),
                 24695.3
@@ -376,7 +300,7 @@ mod tests {
             #[cfg(feature = "decimal")]
             assert_eq!(
                 account
-                    .balance_into_currency(&commodity, &book)
+                    .balance_in(&commodity, &commodity, &book)
                     .await
                     .unwrap(),
                 Decimal::new(246_953, 1)
@@ -546,7 +470,7 @@ mod tests {
         }
 
         #[test(tokio::test)]
-        async fn test_balance_into_currency() {
+        async fn test_balance_in() {
             let query = setup().await;
             let book = Book::new(query).await.unwrap();
             let account = book
@@ -560,7 +484,7 @@ mod tests {
             assert_approx_eq!(
                 f64,
                 account
-                    .balance_into_currency(&commodity, &book)
+                    .balance_in(&commodity, &commodity, &book)
                     .await
                     .unwrap(),
                 24695.3
@@ -568,7 +492,7 @@ mod tests {
             #[cfg(feature = "decimal")]
             assert_eq!(
                 account
-                    .balance_into_currency(&commodity, &book)
+                    .balance_in(&commodity, &commodity, &book)
                     .await
                     .unwrap(),
                 Decimal::new(246_953, 1)
@@ -738,7 +662,7 @@ mod tests {
         }
 
         #[test(tokio::test)]
-        async fn test_balance_into_currency() {
+        async fn test_balance_in() {
             let query = setup().await;
             let book = Book::new(query).await.unwrap();
             let account = book
@@ -752,7 +676,7 @@ mod tests {
             assert_approx_eq!(
                 f64,
                 account
-                    .balance_into_currency(&commodity, &book)
+                    .balance_in(&commodity, &commodity, &book)
                     .await
                     .unwrap(),
                 24695.3
@@ -760,7 +684,7 @@ mod tests {
             #[cfg(feature = "decimal")]
             assert_eq!(
                 account
-                    .balance_into_currency(&commodity, &book)
+                    .balance_in(&commodity, &commodity, &book)
                     .await
                     .unwrap(),
                 Decimal::new(246_953, 1)
@@ -935,7 +859,7 @@ mod tests {
         }
 
         #[test(tokio::test)]
-        async fn test_balance_into_currency() {
+        async fn test_balance_in() {
             let query = setup();
             let book = Book::new(query).await.unwrap();
             let account = book
@@ -949,7 +873,7 @@ mod tests {
             assert_approx_eq!(
                 f64,
                 account
-                    .balance_into_currency(&commodity, &book)
+                    .balance_in(&commodity, &commodity, &book)
                     .await
                     .unwrap(),
                 24695.3
@@ -957,7 +881,7 @@ mod tests {
             #[cfg(feature = "decimal")]
             assert_eq!(
                 account
-                    .balance_into_currency(&commodity, &book)
+                    .balance_in(&commodity, &commodity, &book)
                     .await
                     .unwrap(),
                 Decimal::new(246_953, 1)
