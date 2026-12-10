@@ -289,22 +289,19 @@ mod tests {
                 .unwrap();
         let stmt = conn.prepare(SEL).unwrap();
 
-        assert_eq!(
-            stmt.column_names(),
-            vec![
-                "guid",
-                "name",
-                "account_type",
-                "commodity_guid",
-                "commodity_scu",
-                "non_std_scu",
-                "parent_guid",
-                "code",
-                "description",
-                "hidden",
-                "placeholder",
-            ]
-        );
+        assert!(stmt.column_names().eq([
+            "guid",
+            "name",
+            "account_type",
+            "commodity_guid",
+            "commodity_scu",
+            "non_std_scu",
+            "parent_guid",
+            "code",
+            "description",
+            "hidden",
+            "placeholder",
+        ]));
     }
 
     static Q: OnceCell<SQLiteQuery> = OnceCell::const_new();

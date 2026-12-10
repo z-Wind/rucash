@@ -47,7 +47,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 [features]
 default = []
-schema = ["sqlx_common"]
+schema = []
 sqlx_common = ["sqlx/any", "sqlx/runtime-tokio", "sqlx/macros", "sqlx/chrono"]
 sqlite = ["rusqlite", "r2d2"]
 postgresql = ["sqlx_common", "sqlx/postgres"]
