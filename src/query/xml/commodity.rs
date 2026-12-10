@@ -164,8 +164,7 @@ impl CommodityQ for XMLQuery {
 
         Ok(map
             .get(namespace)
-            .map(|v| v.iter().map(|x| (**x).clone()).collect())
-            .unwrap_or_default())
+            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect()))
     }
 }
 

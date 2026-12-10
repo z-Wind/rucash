@@ -17,20 +17,20 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-# sqlx = { version = "0.9", optional = true }
-sqlx = { git = "https://github.com/launchbadge/sqlx.git", optional = true } # for rusqlite 0.40
+sqlx = { version = "0.9", optional = true }
+# sqlx = { git = "https://github.com/launchbadge/sqlx.git", optional = true } # for rusqlite 0.40
 chrono = "0.4"
 rust_decimal = { version = "1.43", optional = true }
 roxmltree = { version = "0.21", optional = true }
-flate2 = "1.1"
-tokio = { version = "1.53", features = ["sync"] }
+flate2 = { version = "1.1", optional = true }
+tokio = { version = "1.54", features = ["sync"] }
 num-traits = "0.2"
 thiserror = "2.0"
-rusqlite = { version = "0.40", features = [
+rusqlite = { version = "0.43", features = [
     "bundled",
     "chrono",
 ], optional = true }
-r2d2 = "0.8"
+r2d2 = { version = "0.8", optional = true }
 tracing = { version = "0.1", features = ["log"] }
 
 [lib]
@@ -41,7 +41,7 @@ crate-type = ["cdylib", "rlib"]
 criterion = { version = "0.8", features = ["async_tokio"] }
 float-cmp = "0.10"
 pretty_assertions = "1.4"
-tokio = { version = "1.53", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros"] }
 test-log = { version = "0.2", default-features = false, features = ["trace"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
@@ -49,10 +49,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 default = []
 schema = ["sqlx_common"]
 sqlx_common = ["sqlx/any", "sqlx/runtime-tokio", "sqlx/macros", "sqlx/chrono"]
-sqlite = ["rusqlite"]
+sqlite = ["rusqlite", "r2d2"]
 postgresql = ["sqlx_common", "sqlx/postgres"]
 mysql = ["sqlx_common", "sqlx/mysql"]
-xml = ["roxmltree"]
+xml = ["roxmltree", "flate2"]
 decimal = ["rust_decimal"]
 
 [[bench]]

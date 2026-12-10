@@ -206,8 +206,7 @@ impl PriceQ for XMLQuery {
 
         Ok(map
             .get(guid)
-            .map(|v| v.iter().map(|x| (**x).clone()).collect())
-            .unwrap_or_default())
+            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect()))
     }
 
     #[instrument(skip(self))]
@@ -219,8 +218,7 @@ impl PriceQ for XMLQuery {
 
         Ok(map
             .get(guid)
-            .map(|v| v.iter().map(|x| (**x).clone()).collect())
-            .unwrap_or_default())
+            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect()))
     }
 
     #[instrument(skip(self))]
@@ -232,8 +230,7 @@ impl PriceQ for XMLQuery {
 
         let mut prices_commodity: Vec<Price> = map
             .get(guid)
-            .map(|v| v.iter().map(|x| (**x).clone()).collect())
-            .unwrap_or_default();
+            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect());
 
         let map = self
             .currency_prices_map()
@@ -241,8 +238,7 @@ impl PriceQ for XMLQuery {
 
         let mut prices_currency: Vec<Price> = map
             .get(guid)
-            .map(|v| v.iter().map(|x| (**x).clone()).collect())
-            .unwrap_or_default();
+            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect());
 
         prices_commodity.append(&mut prices_currency);
 

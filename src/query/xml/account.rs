@@ -214,8 +214,7 @@ impl AccountQ for XMLQuery {
 
         let result: Vec<_> = map
             .get(guid)
-            .map(|v| v.iter().map(|x| (**x).clone()).collect())
-            .unwrap_or_default();
+            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect());
         tracing::debug!(count = result.len(), "accounts found by commodity_guid");
         Ok(result)
     }
@@ -229,8 +228,7 @@ impl AccountQ for XMLQuery {
 
         let result: Vec<_> = map
             .get(guid)
-            .map(|v| v.iter().map(|x| (**x).clone()).collect())
-            .unwrap_or_default();
+            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect());
         tracing::debug!(count = result.len(), "accounts found by parent_guid");
         Ok(result)
     }
@@ -244,8 +242,7 @@ impl AccountQ for XMLQuery {
 
         let result: Vec<_> = map
             .get(name)
-            .map(|v| v.iter().map(|x| (**x).clone()).collect())
-            .unwrap_or_default();
+            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect());
         tracing::debug!(count = result.len(), "accounts found by name");
         Ok(result)
     }

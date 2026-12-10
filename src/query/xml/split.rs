@@ -92,14 +92,12 @@ impl Split {
                 "memo" => {
                     split.memo = child
                         .text()
-                        .map(std::string::ToString::to_string)
-                        .unwrap_or_default();
+                        .map_or_default(std::string::ToString::to_string);
                 }
                 "action" => {
                     split.action = child
                         .text()
-                        .map(std::string::ToString::to_string)
-                        .unwrap_or_default();
+                        .map_or_default(std::string::ToString::to_string);
                 }
                 "reconciled-state" => {
                     split.reconcile_state = child.text().is_some_and(|x| x != "n");
@@ -248,8 +246,7 @@ impl SplitQ for XMLQuery {
 
         Ok(map
             .get(guid)
-            .map(|v| v.iter().map(|x| (**x).clone()).collect())
-            .unwrap_or_default())
+            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect()))
     }
 
     #[instrument(skip(self))]
@@ -261,8 +258,7 @@ impl SplitQ for XMLQuery {
 
         Ok(map
             .get(guid)
-            .map(|v| v.iter().map(|x| (**x).clone()).collect())
-            .unwrap_or_default())
+            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect()))
     }
 }
 

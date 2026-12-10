@@ -73,8 +73,7 @@ impl TryFrom<Node<'_, '_>> for Transaction {
                 "num" => {
                     transaction.num = child
                         .text()
-                        .map(std::string::ToString::to_string)
-                        .unwrap_or_default();
+                        .map_or_default(std::string::ToString::to_string);
                 }
                 "date-posted" => {
                     let date = child
@@ -165,8 +164,7 @@ impl TransactionQ for XMLQuery {
 
         Ok(map
             .get(guid)
-            .map(|v| v.iter().map(|x| (**x).clone()).collect())
-            .unwrap_or_default())
+            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect()))
     }
 }
 
