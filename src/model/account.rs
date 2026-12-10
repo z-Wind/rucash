@@ -175,7 +175,10 @@ where
                 to = %currency.mnemonic,
                 "No exchange rate available for currency conversion"
             );
-            Error::NoExchangeGraph
+            Error::NoExchangeRate {
+                from: commodity.mnemonic.clone(),
+                to: currency.mnemonic.clone(),
+            }
         })?;
 
         let result = net * rate;

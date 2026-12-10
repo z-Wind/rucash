@@ -1,4 +1,5 @@
 #[derive(thiserror::Error, Debug)]
+#[non_exhaustive]
 pub enum Error {
     #[error("No book found: {0}")]
     NoBook(String),
@@ -8,6 +9,10 @@ pub enum Error {
     NameMultipleFound { model: String, name: String },
     #[error("Exchange graph not available")]
     NoExchangeGraph,
+    #[error("No exchange rate from {from} to {to}")]
+    NoExchangeRate { from: String, to: String },
+    #[error("Invalid reconcile state: {0:?}")]
+    InvalidReconcileState(String),
     #[error("Internal system error: {0}")]
     Internal(String),
 
