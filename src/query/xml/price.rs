@@ -117,7 +117,7 @@ impl TryFrom<Node<'_, '_>> for Price {
                         .children()
                         .find(|n| n.has_tag_name("date"))
                         .and_then(|n| n.text())
-                        .map(|x| chrono::NaiveDateTime::parse_from_str(x, "%Y-%m-%d %H:%M:%S%z"))
+                        .map(super::parse_timestamp)
                         .ok_or_else(|| Error::XMLMissingField {
                             model: "Price".to_string(),
                             field: "time".to_string(),

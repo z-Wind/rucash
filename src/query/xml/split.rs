@@ -128,7 +128,7 @@ impl Split {
                     split.reconcile_date = child
                         .first_element_child()
                         .and_then(|ts| ts.text())
-                        .map(|x| chrono::NaiveDateTime::parse_from_str(x, "%Y-%m-%d %H:%M:%S %z"))
+                        .map(super::parse_timestamp)
                         .transpose()?;
                 }
                 "value" => {

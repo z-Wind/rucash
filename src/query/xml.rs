@@ -341,6 +341,14 @@ impl XMLQuery {
 
 impl Query for XMLQuery {}
 
+/// Parse a `GnuCash` `ts:date` such as `"2014-12-24 10:59:00 +0800"` into UTC.
+///
+/// The SQL backends store UTC, so the offset must be applied rather than
+/// dropped (`NaiveDateTime::parse_from_str` silently ignores `%z`).
+pub(super) fn parse_timestamp(text: &str) -> Result<chrono::NaiveDateTime, Error> {
+    Ok(chrono::DateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S %z")?.naive_utc())
+}
+
 /// Placeholder denominator for `Default` impls; the parsers reject records
 /// whose fraction element is missing, so it never reaches a value computation.
 pub(super) const DENOM_ONE: NonZeroI64 = NonZeroI64::new(1).unwrap();
@@ -376,6 +384,16 @@ mod tests {
     use test_log::test;
 
     use super::*;
+
+    #[test]
+    fn test_parse_timestamp_applies_offset() {
+        let utc = chrono::NaiveDateTime::parse_from_str("2014-12-24 02:59:00", "%Y-%m-%d %H:%M:%S")
+            .unwrap();
+        assert_eq!(parse_timestamp("2014-12-24 02:59:00 +0000").unwrap(), utc);
+        assert_eq!(parse_timestamp("2014-12-24 10:59:00 +0800").unwrap(), utc);
+        assert_eq!(parse_timestamp("2014-12-23 21:59:00 -0500").unwrap(), utc);
+        assert!(parse_timestamp("2014-12-24 10:59:00").is_err());
+    }
 
     #[test]
     fn test_parse_fraction() {

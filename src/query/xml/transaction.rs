@@ -84,8 +84,7 @@ impl TryFrom<Node<'_, '_>> for Transaction {
                             model: "Transaction".to_string(),
                             field: "post_date".to_string(),
                         })?;
-                    transaction.post_date =
-                        chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%d %H:%M:%S%z")?;
+                    transaction.post_date = super::parse_timestamp(date)?;
                 }
                 "date-entered" => {
                     let date = child
@@ -96,8 +95,7 @@ impl TryFrom<Node<'_, '_>> for Transaction {
                             model: "Transaction".to_string(),
                             field: "enter_date".to_string(),
                         })?;
-                    transaction.enter_date =
-                        chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%d %H:%M:%S%z")?;
+                    transaction.enter_date = super::parse_timestamp(date)?;
                 }
                 "description" => {
                     transaction.description = child.text().map(std::string::ToString::to_string);
