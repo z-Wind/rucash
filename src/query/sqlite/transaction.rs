@@ -3,7 +3,6 @@
 
 use chrono::NaiveDateTime;
 use rusqlite::Row;
-use tokio::task::spawn_blocking;
 use tracing::instrument;
 
 use super::SQLiteQuery;
@@ -72,86 +71,22 @@ impl TransactionQ for SQLiteQuery {
 
     #[instrument(skip(self))]
     async fn all(&self) -> Result<Vec<Self::Item>, Error> {
-        let pool = self.pool.clone();
-
-        spawn_blocking(move || {
-            tracing::debug!("fetching all transactions from sqlite");
-
-            let conn = pool.get()?;
-
-            let mut stmt = conn
-                .prepare_cached(SEL)
-                .inspect_err(|e| tracing::error!("failed to prepare statement: {e}"))?;
-
-            let rows = stmt.query_map([], |row| Self::Item::try_from(row))?;
-
-            let items = rows
-                .collect::<Result<Vec<_>, _>>()
-                .inspect_err(|e| tracing::error!("failed to collect rows: {e}"))?;
-
-            tracing::debug!(count = items.len(), "transactions fetched from sqlite");
-            Ok(items)
-        })
-        .await
-        .map_err(|e| Error::Internal(format!("Join error in spawn_blocking: {e}")))?
+        self.select(SEL.to_string(), None).await
     }
 
     #[instrument(skip(self))]
     async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
-        let pool = self.pool.clone();
-        let guid_owned = guid.to_string();
-
-        tokio::task::spawn_blocking(move || {
-            tracing::debug!("fetching transaction by guid from sqlite");
-
-            let conn = pool.get()?;
-
-            let sql = format!("{SEL}\nWHERE guid = ?");
-            let mut stmt = conn
-                .prepare_cached(&sql)
-                .inspect_err(|e| tracing::error!("failed to prepare statement: {e}"))?;
-
-            let result = stmt.query_row([guid_owned], |row| Self::Item::try_from(row));
-
-            match result {
-                Ok(item) => Ok(Some(item)),
-                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-                Err(e) => {
-                    tracing::error!("failed to fetch row: {e}");
-                    Err(Error::from(e))
-                }
-            }
-        })
-        .await
-        .map_err(|e| Error::Internal(format!("Join error: {e}")))?
+        self.select_one(format!("{SEL}\nWHERE guid = ?1"), guid.to_string())
+            .await
     }
 
     #[instrument(skip(self))]
     async fn currency(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
-        let pool = self.pool.clone();
-        let guid_owned = guid.to_string();
-
-        tokio::task::spawn_blocking(move || {
-            tracing::debug!("fetching transactions by currency_guid from sqlite");
-
-            let conn = pool.get()?;
-
-            let sql = format!("{SEL}\nWHERE currency_guid = ?");
-            let mut stmt = conn
-                .prepare_cached(&sql)
-                .inspect_err(|e| tracing::error!("failed to prepare statement: {e}"))?;
-
-            let rows = stmt.query_map([guid_owned], |row| Self::Item::try_from(row))?;
-
-            let items = rows
-                .collect::<Result<Vec<_>, _>>()
-                .inspect_err(|e| tracing::error!("failed to collect rows: {e}"))?;
-
-            tracing::debug!(count = items.len(), "transactions found by currency_guid");
-            Ok(items)
-        })
+        self.select(
+            format!("{SEL}\nWHERE currency_guid = ?1"),
+            Some(guid.to_string()),
+        )
         .await
-        .map_err(|e| Error::Internal(format!("Join error: {e}")))?
     }
 }
 

@@ -1,7 +1,6 @@
 // ref: https://piecash.readthedocs.io/en/master/object_model.html
 // ref: https://wiki.gnucash.org/wiki/SQL
 use rusqlite::Row;
-use tokio::task::spawn_blocking;
 use tracing::instrument;
 
 use super::SQLiteQuery;
@@ -88,86 +87,22 @@ impl CommodityQ for SQLiteQuery {
 
     #[instrument(skip(self))]
     async fn all(&self) -> Result<Vec<Self::Item>, Error> {
-        let pool = self.pool.clone();
-
-        spawn_blocking(move || {
-            tracing::debug!("fetching all commodities from sqlite");
-
-            let conn = pool.get()?;
-
-            let mut stmt = conn
-                .prepare_cached(SEL)
-                .inspect_err(|e| tracing::error!("failed to prepare statement: {e}"))?;
-
-            let rows = stmt.query_map([], |row| Self::Item::try_from(row))?;
-
-            let items = rows
-                .collect::<Result<Vec<_>, _>>()
-                .inspect_err(|e| tracing::error!("failed to collect rows: {e}"))?;
-
-            tracing::debug!(count = items.len(), "commodities fetched from sqlite");
-            Ok(items)
-        })
-        .await
-        .map_err(|e| Error::Internal(format!("Join error in spawn_blocking: {e}")))?
+        self.select(SEL.to_string(), None).await
     }
 
     #[instrument(skip(self))]
     async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
-        let pool = self.pool.clone();
-        let guid_owned = guid.to_string();
-
-        spawn_blocking(move || {
-            tracing::debug!("fetching commodity by guid from sqlite");
-
-            let conn = pool.get()?;
-
-            let sql = format!("{SEL}\nWHERE guid = ?");
-            let mut stmt = conn
-                .prepare_cached(&sql)
-                .inspect_err(|e| tracing::error!("failed to prepare statement: {e}"))?;
-
-            let result = stmt.query_row([guid_owned], |row| Self::Item::try_from(row));
-
-            match result {
-                Ok(item) => Ok(Some(item)),
-                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-                Err(e) => {
-                    tracing::error!("failed to fetch row: {e}");
-                    Err(Error::from(e))
-                }
-            }
-        })
-        .await
-        .map_err(|e| Error::Internal(format!("Join error in spawn_blocking: {e}")))?
+        self.select_one(format!("{SEL}\nWHERE guid = ?1"), guid.to_string())
+            .await
     }
 
     #[instrument(skip(self))]
     async fn namespace(&self, namespace: &str) -> Result<Vec<Self::Item>, Error> {
-        let pool = self.pool.clone();
-        let namespace_owned = namespace.to_string();
-
-        tokio::task::spawn_blocking(move || {
-            tracing::debug!("fetching commodities by namespace from sqlite");
-
-            let conn = pool.get()?;
-
-            let sql = format!("{SEL}\nWHERE namespace = ?");
-            let mut stmt = conn
-                .prepare_cached(&sql)
-                .inspect_err(|e| tracing::error!("failed to prepare statement: {e}"))?;
-
-            let rows = stmt.query_map([namespace_owned], |row| Self::Item::try_from(row))?;
-
-            let items = rows
-                .collect::<Result<Vec<_>, _>>()
-                .inspect_err(|e| tracing::error!("failed to collect rows: {e}"))?;
-
-            tracing::debug!(count = items.len(), "commodities found by namespace");
-            Ok(items)
-        })
+        self.select(
+            format!("{SEL}\nWHERE namespace = ?1"),
+            Some(namespace.to_string()),
+        )
         .await
-        .map_err(|e| Error::Internal(format!("Join error: {e}")))?
     }
 }
 
