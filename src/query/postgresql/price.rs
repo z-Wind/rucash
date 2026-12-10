@@ -139,10 +139,12 @@ mod tests {
 
     #[cfg(feature = "schema")]
     // test schemas on compile time
+    // `query!` rather than `query_as!(Price, ..)`: the macro assigns fields with
+    // `.into()`, which cannot express the fallible i64 -> NonZeroI64 conversion
+    // that `FromRow` performs via `#[sqlx(try_from = "i64")]`.
     #[allow(dead_code)]
     fn test_price_schemas() {
-        let _ = sqlx::query_as!(
-            Price,
+        let _ = sqlx::query!(
             r#"
     			SELECT
     			guid,
@@ -156,6 +158,27 @@ mod tests {
     			FROM prices
     			"#,
         );
+    }
+
+    #[test(tokio::test)]
+    async fn test_zero_denominator_is_rejected() {
+        let query = setup().await;
+        let fetch = |denom: i64| {
+            sqlx::query_as::<_, Price>(
+                r"SELECT 'g'::text AS guid, 'c'::text AS commodity_guid, 'cur'::text AS currency_guid,
+                '2024-01-01 00:00:00'::timestamp AS date,
+                NULL::text AS source, NULL::text AS type,
+                3::bigint AS value_num, $1::bigint AS value_denom",
+            )
+            .bind(denom)
+            .fetch_one(&query.pool)
+        };
+
+        assert_eq!(fetch(2).await.unwrap().value_denom.get(), 2);
+        assert!(matches!(
+            fetch(0).await,
+            Err(sqlx::Error::ColumnDecode { .. })
+        ));
     }
 
     static Q: OnceCell<PostgreSQLQuery> = OnceCell::const_new();

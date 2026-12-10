@@ -159,10 +159,12 @@ mod tests {
 
     #[cfg(feature = "schema")]
     // test schemas on compile time
+    // `query!` rather than `query_as!(Split, ..)`: the macro assigns fields with
+    // `.into()`, which cannot express the fallible i64 -> NonZeroI64 conversion
+    // that `FromRow` performs via `#[sqlx(try_from = "i64")]`.
     #[allow(dead_code)]
     fn test_split_schemas() {
-        let _ = sqlx::query_as!(
-            Split,
+        let _ = sqlx::query!(
             r#"
     			SELECT
     			guid,
