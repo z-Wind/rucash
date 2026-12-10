@@ -273,7 +273,7 @@ impl Exchange {
 #[cfg(test)]
 mod tests {
     #[cfg(not(feature = "decimal"))]
-    use float_cmp::assert_approx_eq;
+    use float_cmp::approx_eq;
     #[cfg(feature = "decimal")]
     use rust_decimal::Decimal;
 
@@ -366,9 +366,68 @@ mod tests {
         }
     }
 
+    /// Expected rates in `complex_sample.gnucash`, shared by every backend.
+    #[cfg(not(feature = "decimal"))]
+    fn expected_rates() -> Vec<(&'static str, &'static str, crate::Num)> {
+        vec![
+            ("ADF", "AED", 1.5),
+            ("FOO", "FOO", 1.0),
+            ("FOO", "AED", 0.9),
+            ("EUR", "USD", 1.0 / 1.4),
+            ("AED", "EUR", 0.9),
+            ("USD", "AED", 7.0 / 5.0 * 10.0 / 9.0),
+            ("FOO", "EUR", 0.81),
+            ("EUR", "FOO", 1.0 / 0.81),
+        ]
+    }
+
+    /// Expected rates in `complex_sample.gnucash`, shared by every backend.
+    #[cfg(feature = "decimal")]
+    fn expected_rates() -> Vec<(&'static str, &'static str, crate::Num)> {
+        vec![
+            ("ADF", "AED", Decimal::new(15, 1)),
+            ("FOO", "FOO", Decimal::new(10, 1)),
+            ("FOO", "AED", Decimal::new(9, 1)),
+            ("EUR", "USD", Decimal::new(10, 1) / Decimal::new(14, 1)),
+            ("AED", "EUR", Decimal::new(9, 1)),
+            (
+                "USD",
+                "AED",
+                (Decimal::new(7, 0) / Decimal::new(5, 0))
+                    * (Decimal::new(10, 0) / Decimal::new(9, 0)),
+            ),
+            ("FOO", "EUR", Decimal::new(81, 2)),
+            ("EUR", "FOO", Decimal::new(10, 1) / Decimal::new(81, 2)),
+        ]
+    }
+
+    async fn check_exchange<Q: Query>(query: Q) {
+        let book = Book::new(query.clone()).await.unwrap();
+        let exchange = Exchange::new(Arc::new(query)).await.unwrap();
+        let commodities = book.commodities().await.unwrap();
+        let find = |mnemonic: &str| {
+            commodities
+                .iter()
+                .find(|c| c.mnemonic == mnemonic)
+                .unwrap_or_else(|| panic!("commodity {mnemonic} not found"))
+        };
+
+        for (from, to, expected) in expected_rates() {
+            let rate = exchange
+                .calculate(find(from), find(to))
+                .unwrap_or_else(|| panic!("no exchange rate {from} -> {to}"));
+            #[cfg(not(feature = "decimal"))]
+            assert!(
+                approx_eq!(f64, expected, rate),
+                "{from} -> {to}: expected {expected}, got {rate}"
+            );
+            #[cfg(feature = "decimal")]
+            assert_eq!(expected, rate, "{from} -> {to}");
+        }
+    }
+
     #[cfg(feature = "sqlite")]
     mod sqlite {
-        use pretty_assertions::assert_eq;
         use test_log::test;
 
         use crate::SQLiteQuery;
@@ -387,186 +446,13 @@ mod tests {
         }
 
         #[test(tokio::test)]
-        #[allow(clippy::too_many_lines)]
         async fn test_exchange() {
-            let query = setup().await;
-            let book = Book::new(query.clone()).await.unwrap();
-            let query = Arc::new(query);
-            let exchange = Exchange::new(query.clone()).await.unwrap();
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "ADF")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            assert_eq!(from.mnemonic, "ADF");
-            assert_eq!(to.mnemonic, "AED");
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.5, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(15, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(10, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.9, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(9, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "USD")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0 / 1.4, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                Decimal::new(10, 1) / Decimal::new(14, 1),
-                exchange.calculate(&from, &to).unwrap()
-            );
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.9, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(9, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "USD")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(
-                f64,
-                7.0 / 5.0 * 10.0 / 9.0,
-                exchange.calculate(&from, &to).unwrap()
-            );
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                (Decimal::new(7, 0) / Decimal::new(5, 0))
-                    * (Decimal::new(10, 0) / Decimal::new(9, 0)),
-                exchange.calculate(&from, &to).unwrap()
-            );
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.81, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(81, 2), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0 / 0.81, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                Decimal::new(10, 1) / Decimal::new(81, 2),
-                exchange.calculate(&from, &to).unwrap()
-            );
+            check_exchange(setup().await).await;
         }
     }
 
     #[cfg(feature = "mysql")]
     mod mysql {
-        use pretty_assertions::assert_eq;
         use test_log::test;
 
         use crate::MySQLQuery;
@@ -581,186 +467,13 @@ mod tests {
         }
 
         #[test(tokio::test)]
-        #[allow(clippy::too_many_lines)]
         async fn test_exchange() {
-            let query = setup().await;
-            let book = Book::new(query.clone()).await.unwrap();
-            let query = Arc::new(query);
-            let exchange = Exchange::new(query.clone()).await.unwrap();
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "ADF")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            assert_eq!(from.mnemonic, "ADF");
-            assert_eq!(to.mnemonic, "AED");
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.5, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(15, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(10, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.9, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(9, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "USD")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0 / 1.4, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                Decimal::new(10, 1) / Decimal::new(14, 1),
-                exchange.calculate(&from, &to).unwrap()
-            );
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.9, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(9, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "USD")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(
-                f64,
-                7.0 / 5.0 * 10.0 / 9.0,
-                exchange.calculate(&from, &to).unwrap()
-            );
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                (Decimal::new(7, 0) / Decimal::new(5, 0))
-                    * (Decimal::new(10, 0) / Decimal::new(9, 0)),
-                exchange.calculate(&from, &to).unwrap()
-            );
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.81, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(81, 2), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0 / 0.81, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                Decimal::new(10, 1) / Decimal::new(81, 2),
-                exchange.calculate(&from, &to).unwrap()
-            );
+            check_exchange(setup().await).await;
         }
     }
 
     #[cfg(feature = "postgresql")]
     mod postgresql {
-        use pretty_assertions::assert_eq;
         use test_log::test;
 
         use crate::PostgreSQLQuery;
@@ -775,186 +488,13 @@ mod tests {
         }
 
         #[test(tokio::test)]
-        #[allow(clippy::too_many_lines)]
         async fn test_exchange() {
-            let query = setup().await;
-            let book = Book::new(query.clone()).await.unwrap();
-            let query = Arc::new(query);
-            let exchange = Exchange::new(query.clone()).await.unwrap();
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "ADF")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            assert_eq!(from.mnemonic, "ADF");
-            assert_eq!(to.mnemonic, "AED");
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.5, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(15, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(10, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.9, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(9, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "USD")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0 / 1.4, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                Decimal::new(10, 1) / Decimal::new(14, 1),
-                exchange.calculate(&from, &to).unwrap()
-            );
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.9, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(9, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "USD")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(
-                f64,
-                7.0 / 5.0 * 10.0 / 9.0,
-                exchange.calculate(&from, &to).unwrap()
-            );
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                (Decimal::new(7, 0) / Decimal::new(5, 0))
-                    * (Decimal::new(10, 0) / Decimal::new(9, 0)),
-                exchange.calculate(&from, &to).unwrap()
-            );
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.81, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(81, 2), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0 / 0.81, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                Decimal::new(10, 1) / Decimal::new(81, 2),
-                exchange.calculate(&from, &to).unwrap()
-            );
+            check_exchange(setup().await).await;
         }
     }
 
     #[cfg(feature = "xml")]
     mod xml {
-        use pretty_assertions::assert_eq;
         use test_log::test;
 
         use crate::XMLQuery;
@@ -972,180 +512,8 @@ mod tests {
         }
 
         #[test(tokio::test)]
-        #[allow(clippy::too_many_lines)]
         async fn test_exchange() {
-            let query = setup();
-            let book = Book::new(query.clone()).await.unwrap();
-            let query = Arc::new(query);
-            let exchange = Exchange::new(query.clone()).await.unwrap();
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "ADF")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            assert_eq!(from.mnemonic, "ADF");
-            assert_eq!(to.mnemonic, "AED");
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.5, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(15, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(10, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.9, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(9, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "USD")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0 / 1.4, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                Decimal::new(10, 1) / Decimal::new(14, 1),
-                exchange.calculate(&from, &to).unwrap()
-            );
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.9, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(9, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "USD")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(
-                f64,
-                7.0 / 5.0 * 10.0 / 9.0,
-                exchange.calculate(&from, &to).unwrap()
-            );
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                (Decimal::new(7, 0) / Decimal::new(5, 0))
-                    * (Decimal::new(10, 0) / Decimal::new(9, 0)),
-                exchange.calculate(&from, &to).unwrap()
-            );
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.81, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(81, 2), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0 / 0.81, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                Decimal::new(10, 1) / Decimal::new(81, 2),
-                exchange.calculate(&from, &to).unwrap()
-            );
+            check_exchange(setup()).await;
         }
     }
 }
