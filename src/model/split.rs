@@ -151,9 +151,9 @@ mod tests {
                 lot_guid: Some("lot_guid".to_string()),
 
                 value_num: 1000,
-                value_denom: 10,
+                value_denom: std::num::NonZeroI64::new(10).unwrap(),
                 quantity_num: 1100,
-                quantity_denom: 10,
+                quantity_denom: std::num::NonZeroI64::new(10).unwrap(),
             };
 
             let result = Split::from_with_query(&item, query);
@@ -243,9 +243,9 @@ mod tests {
                 lot_guid: Some("lot_guid".to_string()),
 
                 value_num: 1000,
-                value_denom: 10,
+                value_denom: std::num::NonZeroI64::new(10).unwrap(),
                 quantity_num: 1100,
-                quantity_denom: 10,
+                quantity_denom: std::num::NonZeroI64::new(10).unwrap(),
             };
 
             let result = Split::from_with_query(&item, query);
@@ -335,9 +335,9 @@ mod tests {
                 lot_guid: Some("lot_guid".to_string()),
 
                 value_num: 1000,
-                value_denom: 10,
+                value_denom: std::num::NonZeroI64::new(10).unwrap(),
                 quantity_num: 1100,
-                quantity_denom: 10,
+                quantity_denom: std::num::NonZeroI64::new(10).unwrap(),
             };
 
             let result = Split::from_with_query(&item, query);
@@ -432,9 +432,9 @@ mod tests {
                 lot_guid: Some("lot_guid".to_string()),
 
                 value_num: 1000,
-                value_denom: 10,
+                value_denom: std::num::NonZeroI64::new(10).unwrap(),
                 quantity_num: 1100,
-                quantity_denom: 10,
+                quantity_denom: std::num::NonZeroI64::new(10).unwrap(),
             };
 
             let result = Split::from_with_query(&item, query);

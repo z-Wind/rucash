@@ -4,6 +4,7 @@ use chrono::{DateTime, NaiveDateTime};
 use roxmltree::Node;
 #[cfg(feature = "decimal")]
 use rust_decimal::Decimal;
+use std::num::NonZeroI64;
 use std::sync::Arc;
 use tracing::instrument;
 
@@ -11,7 +12,7 @@ use super::XMLQuery;
 use crate::error::Error;
 use crate::query::{SplitQ, SplitT};
 
-#[derive(Default, Clone, Debug, Eq, PartialEq, PartialOrd, Hash)]
+#[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Hash)]
 pub struct Split {
     pub guid: String,
     pub tx_guid: String,
@@ -21,9 +22,9 @@ pub struct Split {
     pub reconcile_state: bool,
     pub reconcile_date: Option<NaiveDateTime>,
     pub value_num: i64,
-    pub value_denom: i64,
+    pub value_denom: NonZeroI64,
     pub quantity_num: i64,
-    pub quantity_denom: i64,
+    pub quantity_denom: NonZeroI64,
     pub lot_guid: Option<String>,
 }
 
@@ -62,12 +63,33 @@ impl XMLQuery {
     }
 }
 
+impl Default for Split {
+    fn default() -> Self {
+        Self {
+            guid: String::default(),
+            tx_guid: String::default(),
+            account_guid: String::default(),
+            memo: String::default(),
+            action: String::default(),
+            reconcile_state: false,
+            reconcile_date: None,
+            value_num: 0,
+            value_denom: super::DENOM_ONE,
+            quantity_num: 0,
+            quantity_denom: super::DENOM_ONE,
+            lot_guid: None,
+        }
+    }
+}
+
 impl Split {
     pub(super) fn try_from(tx_guid: String, n: Node) -> Result<Self, Error> {
         let mut split = Self {
             tx_guid,
             ..Self::default()
         };
+        let mut has_value = false;
+        let mut has_quantity = false;
 
         for child in n.children() {
             match child.tag_name().name() {
@@ -110,50 +132,25 @@ impl Split {
                         .transpose()?;
                 }
                 "value" => {
-                    let mut splits = child.text().map(|s| s.split('/')).ok_or_else(|| {
-                        Error::XMLMissingField {
-                            model: "Split".to_string(),
-                            field: "value".to_string(),
-                        }
-                    })?;
-                    split.value_num = splits
-                        .next()
-                        .ok_or_else(|| Error::XMLMissingField {
-                            model: "Split".to_string(),
-                            field: "value_num".to_string(),
-                        })?
-                        .parse()?;
-                    split.value_denom = splits
-                        .next()
-                        .ok_or_else(|| Error::XMLMissingField {
-                            model: "Split".to_string(),
-                            field: "value_denom".to_string(),
-                        })?
-                        .parse()?;
+                    (split.value_num, split.value_denom) =
+                        super::parse_fraction(child.text(), "Split", "value")?;
+                    has_value = true;
                 }
                 "quantity" => {
-                    let mut splits = child.text().map(|s| s.split('/')).ok_or_else(|| {
-                        Error::XMLMissingField {
-                            model: "Split".to_string(),
-                            field: "quantity".to_string(),
-                        }
-                    })?;
-                    split.quantity_num = splits
-                        .next()
-                        .ok_or_else(|| Error::XMLMissingField {
-                            model: "Split".to_string(),
-                            field: "quantity_num".to_string(),
-                        })?
-                        .parse()?;
-                    split.quantity_denom = splits
-                        .next()
-                        .ok_or_else(|| Error::XMLMissingField {
-                            model: "Split".to_string(),
-                            field: "quantity_denom".to_string(),
-                        })?
-                        .parse()?;
+                    (split.quantity_num, split.quantity_denom) =
+                        super::parse_fraction(child.text(), "Split", "quantity")?;
+                    has_quantity = true;
                 }
                 _ => {}
+            }
+        }
+
+        for (seen, field) in [(has_value, "value"), (has_quantity, "quantity")] {
+            if !seen {
+                return Err(Error::XMLMissingField {
+                    model: "Split".to_string(),
+                    field: field.to_string(),
+                });
             }
         }
 
@@ -194,23 +191,23 @@ impl SplitT for Split {
     #[cfg(not(feature = "decimal"))]
     #[allow(clippy::cast_precision_loss)]
     fn value(&self) -> f64 {
-        self.value_num as f64 / self.value_denom as f64
+        self.value_num as f64 / self.value_denom.get() as f64
     }
 
     #[cfg(feature = "decimal")]
     fn value(&self) -> Decimal {
-        Decimal::new(self.value_num, 0) / Decimal::new(self.value_denom, 0)
+        Decimal::new(self.value_num, 0) / Decimal::new(self.value_denom.get(), 0)
     }
 
     #[cfg(not(feature = "decimal"))]
     #[allow(clippy::cast_precision_loss)]
     fn quantity(&self) -> f64 {
-        self.quantity_num as f64 / self.quantity_denom as f64
+        self.quantity_num as f64 / self.quantity_denom.get() as f64
     }
 
     #[cfg(feature = "decimal")]
     fn quantity(&self) -> Decimal {
-        Decimal::new(self.quantity_num, 0) / Decimal::new(self.quantity_denom, 0)
+        Decimal::new(self.quantity_num, 0) / Decimal::new(self.quantity_denom.get(), 0)
     }
 }
 
@@ -349,13 +346,13 @@ mod tests {
             Some("2013-01-23T15:59:59".parse().unwrap(),)
         );
         assert_eq!(split.value_num, 15000);
-        assert_eq!(split.value_denom, 100);
+        assert_eq!(split.value_denom.get(), 100);
         #[cfg(not(feature = "decimal"))]
         assert_approx_eq!(f64, 150.0, split.value());
         #[cfg(feature = "decimal")]
         assert_eq!(Decimal::new(150, 0), split.value());
         assert_eq!(split.quantity_num, 15000);
-        assert_eq!(split.quantity_denom, 100);
+        assert_eq!(split.quantity_denom.get(), 100);
         #[cfg(not(feature = "decimal"))]
         assert_approx_eq!(f64, 150.0, split.quantity());
         #[cfg(feature = "decimal")]

@@ -5,6 +5,7 @@ use chrono::NaiveDateTime;
 use rusqlite::Row;
 #[cfg(feature = "decimal")]
 use rust_decimal::Decimal;
+use std::num::NonZeroI64;
 use tokio::task::spawn_blocking;
 use tracing::instrument;
 
@@ -21,7 +22,7 @@ pub struct Price {
     pub source: Option<String>,
     pub r#type: Option<String>,
     pub value_num: i64,
-    pub value_denom: i64,
+    pub value_denom: NonZeroI64,
 }
 
 impl<'a> TryFrom<&'a Row<'a>> for Price {
@@ -64,12 +65,12 @@ impl PriceT for Price {
     #[cfg(not(feature = "decimal"))]
     #[allow(clippy::cast_precision_loss)]
     fn value(&self) -> f64 {
-        self.value_num as f64 / self.value_denom as f64
+        self.value_num as f64 / self.value_denom.get() as f64
     }
 
     #[cfg(feature = "decimal")]
     fn value(&self) -> Decimal {
-        Decimal::new(self.value_num, 0) / Decimal::new(self.value_denom, 0)
+        Decimal::new(self.value_num, 0) / Decimal::new(self.value_denom.get(), 0)
     }
 }
 
@@ -234,6 +235,21 @@ impl PriceQ for SQLiteQuery {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_try_from_row_zero_denom() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let parse = |denom: i64| {
+            conn.query_row(
+                "SELECT 'g', 'c', 'cur', '2024-01-01 00:00:00', NULL, NULL, 3, ?1",
+                [denom],
+                |row| Price::try_from(row),
+            )
+        };
+
+        assert_eq!(parse(2).unwrap().value_denom.get(), 2);
+        assert!(parse(0).is_err());
+    }
+
     #[cfg(not(feature = "decimal"))]
     use float_cmp::assert_approx_eq;
     use pretty_assertions::assert_eq;

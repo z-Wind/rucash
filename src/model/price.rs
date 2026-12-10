@@ -138,7 +138,7 @@ mod tests {
                 source: Some("source".to_string()),
                 r#type: Some("type".to_string()),
                 value_num: 1000,
-                value_denom: 10,
+                value_denom: std::num::NonZeroI64::new(10).unwrap(),
             };
 
             let result = Price::from_with_query(&item, query);
@@ -216,7 +216,7 @@ mod tests {
                 source: Some("source".to_string()),
                 r#type: Some("type".to_string()),
                 value_num: 1000,
-                value_denom: 10,
+                value_denom: std::num::NonZeroI64::new(10).unwrap(),
             };
 
             let result = Price::from_with_query(&item, query);
@@ -294,7 +294,7 @@ mod tests {
                 source: Some("source".to_string()),
                 r#type: Some("type".to_string()),
                 value_num: 1000,
-                value_denom: 10,
+                value_denom: std::num::NonZeroI64::new(10).unwrap(),
             };
 
             let result = Price::from_with_query(&item, query);
@@ -377,7 +377,7 @@ mod tests {
                 source: Some("source".to_string()),
                 r#type: Some("type".to_string()),
                 value_num: 1000,
-                value_denom: 10,
+                value_denom: std::num::NonZeroI64::new(10).unwrap(),
             };
 
             let result = Price::from_with_query(&item, query);

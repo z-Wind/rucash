@@ -5,6 +5,7 @@ use chrono::{DateTime, NaiveDateTime};
 use rusqlite::Row;
 #[cfg(feature = "decimal")]
 use rust_decimal::Decimal;
+use std::num::NonZeroI64;
 use tokio::task::spawn_blocking;
 use tracing::instrument;
 
@@ -22,9 +23,9 @@ pub struct Split {
     pub reconcile_state: String,
     pub reconcile_date: Option<NaiveDateTime>,
     pub value_num: i64,
-    pub value_denom: i64,
+    pub value_denom: NonZeroI64,
     pub quantity_num: i64,
-    pub quantity_denom: i64,
+    pub quantity_denom: NonZeroI64,
     pub lot_guid: Option<String>,
 }
 
@@ -82,23 +83,23 @@ impl SplitT for Split {
     #[cfg(not(feature = "decimal"))]
     #[allow(clippy::cast_precision_loss)]
     fn value(&self) -> f64 {
-        self.value_num as f64 / self.value_denom as f64
+        self.value_num as f64 / self.value_denom.get() as f64
     }
 
     #[cfg(feature = "decimal")]
     fn value(&self) -> Decimal {
-        Decimal::new(self.value_num, 0) / Decimal::new(self.value_denom, 0)
+        Decimal::new(self.value_num, 0) / Decimal::new(self.value_denom.get(), 0)
     }
 
     #[cfg(not(feature = "decimal"))]
     #[allow(clippy::cast_precision_loss)]
     fn quantity(&self) -> f64 {
-        self.quantity_num as f64 / self.quantity_denom as f64
+        self.quantity_num as f64 / self.quantity_denom.get() as f64
     }
 
     #[cfg(feature = "decimal")]
     fn quantity(&self) -> Decimal {
-        Decimal::new(self.quantity_num, 0) / Decimal::new(self.quantity_denom, 0)
+        Decimal::new(self.quantity_num, 0) / Decimal::new(self.quantity_denom.get(), 0)
     }
 }
 

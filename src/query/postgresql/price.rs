@@ -5,6 +5,7 @@ use chrono::NaiveDateTime;
 #[cfg(feature = "decimal")]
 use rust_decimal::Decimal;
 use sqlx::AssertSqlSafe;
+use std::num::NonZeroI64;
 use tracing::instrument;
 
 use crate::error::Error;
@@ -20,7 +21,8 @@ pub struct Price {
     pub source: Option<String>,
     pub r#type: Option<String>,
     pub value_num: i64,
-    pub value_denom: i64,
+    #[sqlx(try_from = "i64")]
+    pub value_denom: NonZeroI64,
 }
 
 impl PriceT for Price {
@@ -46,12 +48,12 @@ impl PriceT for Price {
     #[cfg(not(feature = "decimal"))]
     #[allow(clippy::cast_precision_loss)]
     fn value(&self) -> f64 {
-        self.value_num as f64 / self.value_denom as f64
+        self.value_num as f64 / self.value_denom.get() as f64
     }
 
     #[cfg(feature = "decimal")]
     fn value(&self) -> Decimal {
-        Decimal::new(self.value_num, 0) / Decimal::new(self.value_denom, 0)
+        Decimal::new(self.value_num, 0) / Decimal::new(self.value_denom.get(), 0)
     }
 }
 

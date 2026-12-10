@@ -9,6 +9,7 @@ use roxmltree::Document;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
+use std::num::NonZeroI64;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
@@ -340,11 +341,65 @@ impl XMLQuery {
 
 impl Query for XMLQuery {}
 
+/// Placeholder denominator for `Default` impls; the parsers reject records
+/// whose fraction element is missing, so it never reaches a value computation.
+pub(super) const DENOM_ONE: NonZeroI64 = NonZeroI64::new(1).unwrap();
+
+/// Parse a `GnuCash` `num/denom` fraction such as `"1000/10"`.
+///
+/// Returns `XMLMissingField` (`{field}`, `{field}_num`, `{field}_denom`) when a
+/// part is absent, and a `ParseInt` error when a part is not an integer or the
+/// denominator is zero.
+pub(super) fn parse_fraction(
+    text: Option<&str>,
+    model: &str,
+    field: &str,
+) -> Result<(i64, NonZeroI64), Error> {
+    let missing = |name: String| Error::XMLMissingField {
+        model: model.to_string(),
+        field: name,
+    };
+    let mut parts = text.ok_or_else(|| missing(field.to_string()))?.split('/');
+    let num = parts
+        .next()
+        .ok_or_else(|| missing(format!("{field}_num")))?
+        .parse()?;
+    let denom = parts
+        .next()
+        .ok_or_else(|| missing(format!("{field}_denom")))?
+        .parse()?;
+    Ok((num, denom))
+}
+
 #[cfg(test)]
 mod tests {
     use test_log::test;
 
     use super::*;
+
+    #[test]
+    fn test_parse_fraction() {
+        let (num, denom) = parse_fraction(Some("1000/10"), "Price", "value").unwrap();
+        assert_eq!((num, denom.get()), (1000, 10));
+
+        // zero denominator is rejected instead of panicking (decimal) or yielding inf/NaN (f64)
+        assert!(matches!(
+            parse_fraction(Some("1/0"), "Price", "value"),
+            Err(Error::ParseInt(_))
+        ));
+        assert!(matches!(
+            parse_fraction(Some("1/x"), "Price", "value"),
+            Err(Error::ParseInt(_))
+        ));
+        assert!(matches!(
+            parse_fraction(None, "Price", "value"),
+            Err(Error::XMLMissingField { field, .. }) if field == "value"
+        ));
+        assert!(matches!(
+            parse_fraction(Some("1"), "Price", "value"),
+            Err(Error::XMLMissingField { field, .. }) if field == "value_denom"
+        ));
+    }
 
     #[test(tokio::test)]
     async fn test_new() {

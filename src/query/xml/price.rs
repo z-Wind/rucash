@@ -4,6 +4,7 @@ use chrono::NaiveDateTime;
 use roxmltree::Node;
 #[cfg(feature = "decimal")]
 use rust_decimal::Decimal;
+use std::num::NonZeroI64;
 use std::sync::Arc;
 use tracing::instrument;
 
@@ -11,7 +12,7 @@ use super::XMLQuery;
 use crate::error::Error;
 use crate::query::{PriceQ, PriceT};
 
-#[derive(Default, Clone, Debug, Eq, PartialEq, PartialOrd, Hash)]
+#[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Hash)]
 pub struct Price {
     pub guid: String,
     pub commodity_guid: String,
@@ -20,7 +21,22 @@ pub struct Price {
     pub source: Option<String>,
     pub r#type: Option<String>,
     pub value_num: i64,
-    pub value_denom: i64,
+    pub value_denom: NonZeroI64,
+}
+
+impl Default for Price {
+    fn default() -> Self {
+        Self {
+            guid: String::default(),
+            commodity_guid: String::default(),
+            currency_guid: String::default(),
+            date: NaiveDateTime::default(),
+            source: None,
+            r#type: None,
+            value_num: 0,
+            value_denom: super::DENOM_ONE,
+        }
+    }
 }
 
 impl XMLQuery {
@@ -62,6 +78,7 @@ impl TryFrom<Node<'_, '_>> for Price {
     type Error = Error;
     fn try_from(n: Node) -> Result<Self, Error> {
         let mut price = Self::default();
+        let mut has_value = false;
         for child in n.children() {
             match child.tag_name().name() {
                 "id" => {
@@ -113,29 +130,19 @@ impl TryFrom<Node<'_, '_>> for Price {
                     price.r#type = child.text().map(std::string::ToString::to_string);
                 }
                 "value" => {
-                    let mut splits = child.text().map(|s| s.split('/')).ok_or_else(|| {
-                        Error::XMLMissingField {
-                            model: "Price".to_string(),
-                            field: "value".to_string(),
-                        }
-                    })?;
-                    price.value_num = splits
-                        .next()
-                        .ok_or_else(|| Error::XMLMissingField {
-                            model: "Price".to_string(),
-                            field: "value_num".to_string(),
-                        })?
-                        .parse()?;
-                    price.value_denom = splits
-                        .next()
-                        .ok_or_else(|| Error::XMLMissingField {
-                            model: "Price".to_string(),
-                            field: "value_denom".to_string(),
-                        })?
-                        .parse()?;
+                    (price.value_num, price.value_denom) =
+                        super::parse_fraction(child.text(), "Price", "value")?;
+                    has_value = true;
                 }
                 _ => {}
             }
+        }
+
+        if !has_value {
+            return Err(Error::XMLMissingField {
+                model: "Price".to_string(),
+                field: "value".to_string(),
+            });
         }
 
         Ok(price)
@@ -165,12 +172,12 @@ impl PriceT for Price {
     #[cfg(not(feature = "decimal"))]
     #[allow(clippy::cast_precision_loss)]
     fn value(&self) -> f64 {
-        self.value_num as f64 / self.value_denom as f64
+        self.value_num as f64 / self.value_denom.get() as f64
     }
 
     #[cfg(feature = "decimal")]
     fn value(&self) -> Decimal {
-        Decimal::new(self.value_num, 0) / Decimal::new(self.value_denom, 0)
+        Decimal::new(self.value_num, 0) / Decimal::new(self.value_denom.get(), 0)
     }
 }
 
@@ -271,6 +278,30 @@ mod tests {
         .await
     }
 
+    fn parse_price_value(value: &str) -> Result<Price, Error> {
+        let data = format!(
+            r#"<price xmlns:price="http://www.gnucash.org/XML/price">
+                <price:id type="guid">0d6684f44fb018e882de76094ed9c433</price:id>
+                {value}
+            </price>"#
+        );
+        let doc = roxmltree::Document::parse(&data).unwrap();
+        Price::try_from(doc.root_element())
+    }
+
+    #[test]
+    fn test_try_from_element_invalid_value() {
+        assert!(parse_price_value("<price:value>3/2</price:value>").is_ok());
+        assert!(matches!(
+            parse_price_value("<price:value>3/0</price:value>"),
+            Err(Error::ParseInt(_))
+        ));
+        assert!(matches!(
+            parse_price_value(""),
+            Err(Error::XMLMissingField { field, .. }) if field == "value"
+        ));
+    }
+
     #[test]
     fn test_try_from_element() {
         let data = r#"<?xml version="1.0" encoding="utf-8" ?>
@@ -339,7 +370,7 @@ mod tests {
         assert_eq!(price.source.as_ref().unwrap(), "user:price-editor");
         assert_eq!(price.r#type.as_ref().unwrap(), "unknown");
         assert_eq!(price.value_num, 3);
-        assert_eq!(price.value_denom, 2);
+        assert_eq!(price.value_denom.get(), 2);
         #[cfg(not(feature = "decimal"))]
         assert_approx_eq!(f64, 1.5, price.value());
         #[cfg(feature = "decimal")]
