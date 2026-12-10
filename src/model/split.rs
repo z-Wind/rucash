@@ -6,6 +6,60 @@ use crate::error::Error;
 use crate::model::{Account, Transaction};
 use crate::query::{AccountQ, Query, SplitT, TransactionQ};
 
+/// Reconciliation state of a split, as stored by `GnuCash` (`n`/`c`/`y`/`f`/`v`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ReconcileState {
+    /// `n`: not reconciled.
+    #[default]
+    NotReconciled,
+    /// `c`: cleared.
+    Cleared,
+    /// `y`: reconciled.
+    Reconciled,
+    /// `f`: frozen.
+    Frozen,
+    /// `v`: voided.
+    Voided,
+}
+
+impl ReconcileState {
+    /// The single-letter code `GnuCash` stores.
+    #[must_use]
+    pub const fn code(self) -> char {
+        match self {
+            Self::NotReconciled => 'n',
+            Self::Cleared => 'c',
+            Self::Reconciled => 'y',
+            Self::Frozen => 'f',
+            Self::Voided => 'v',
+        }
+    }
+}
+
+impl std::str::FromStr for ReconcileState {
+    type Err = Error;
+
+    /// Parses a `GnuCash` reconcile code, accepting either case.
+    fn from_str(s: &str) -> Result<Self, Error> {
+        match s {
+            "n" | "N" => Ok(Self::NotReconciled),
+            "c" | "C" => Ok(Self::Cleared),
+            "y" | "Y" => Ok(Self::Reconciled),
+            "f" | "F" => Ok(Self::Frozen),
+            "v" | "V" => Ok(Self::Voided),
+            _ => Err(Error::InvalidReconcileState(s.to_string())),
+        }
+    }
+}
+
+impl TryFrom<String> for ReconcileState {
+    type Error = Error;
+
+    fn try_from(s: String) -> Result<Self, Error> {
+        s.parse()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Split<Q>
 where
@@ -18,7 +72,7 @@ where
     pub account_guid: String,
     pub memo: String,
     pub action: String,
-    pub reconcile_state: bool,
+    pub reconcile_state: ReconcileState,
     pub reconcile_datetime: Option<NaiveDateTime>,
     pub value: crate::Num,
     pub quantity: crate::Num,
@@ -107,6 +161,29 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn test_reconcile_state_codes() {
+        for (code, state) in [
+            ("n", ReconcileState::NotReconciled),
+            ("c", ReconcileState::Cleared),
+            ("y", ReconcileState::Reconciled),
+            ("f", ReconcileState::Frozen),
+            ("v", ReconcileState::Voided),
+        ] {
+            assert_eq!(code.parse::<ReconcileState>().unwrap(), state);
+            assert_eq!(
+                code.to_uppercase().parse::<ReconcileState>().unwrap(),
+                state
+            );
+            assert_eq!(state.code().to_string(), code);
+        }
+        assert!(matches!(
+            "x".parse::<ReconcileState>(),
+            Err(Error::InvalidReconcileState(s)) if s == "x"
+        ));
+        assert!("".parse::<ReconcileState>().is_err());
+    }
+
     #[cfg(not(feature = "decimal"))]
     use float_cmp::assert_approx_eq;
     #[cfg(feature = "decimal")]
@@ -142,7 +219,7 @@ mod tests {
                 account_guid: "account_guid".to_string(),
                 memo: "memo".to_string(),
                 action: "action".to_string(),
-                reconcile_state: "n".to_string(),
+                reconcile_state: ReconcileState::NotReconciled,
                 reconcile_date: NaiveDateTime::parse_from_str(
                     "2014-12-24 10:59:00",
                     "%Y-%m-%d %H:%M:%S",
@@ -163,7 +240,7 @@ mod tests {
             assert_eq!(result.account_guid, "account_guid");
             assert_eq!(result.memo, "memo");
             assert_eq!(result.action, "action");
-            assert_eq!(result.reconcile_state, false);
+            assert_eq!(result.reconcile_state, ReconcileState::NotReconciled);
             assert_eq!(
                 result.reconcile_datetime,
                 NaiveDateTime::parse_from_str("2014-12-24 10:59:00", "%Y-%m-%d %H:%M:%S").ok()
@@ -234,7 +311,7 @@ mod tests {
                 account_guid: "account_guid".to_string(),
                 memo: "memo".to_string(),
                 action: "action".to_string(),
-                reconcile_state: "n".to_string(),
+                reconcile_state: ReconcileState::NotReconciled,
                 reconcile_date: NaiveDateTime::parse_from_str(
                     "2014-12-24 10:59:00",
                     "%Y-%m-%d %H:%M:%S",
@@ -255,7 +332,7 @@ mod tests {
             assert_eq!(result.account_guid, "account_guid");
             assert_eq!(result.memo, "memo");
             assert_eq!(result.action, "action");
-            assert_eq!(result.reconcile_state, false);
+            assert_eq!(result.reconcile_state, ReconcileState::NotReconciled);
             assert_eq!(
                 result.reconcile_datetime,
                 NaiveDateTime::parse_from_str("2014-12-24 10:59:00", "%Y-%m-%d %H:%M:%S").ok()
@@ -326,7 +403,7 @@ mod tests {
                 account_guid: "account_guid".to_string(),
                 memo: "memo".to_string(),
                 action: "action".to_string(),
-                reconcile_state: "n".to_string(),
+                reconcile_state: ReconcileState::NotReconciled,
                 reconcile_date: NaiveDateTime::parse_from_str(
                     "2014-12-24 10:59:00",
                     "%Y-%m-%d %H:%M:%S",
@@ -347,7 +424,7 @@ mod tests {
             assert_eq!(result.account_guid, "account_guid");
             assert_eq!(result.memo, "memo");
             assert_eq!(result.action, "action");
-            assert_eq!(result.reconcile_state, false);
+            assert_eq!(result.reconcile_state, ReconcileState::NotReconciled);
             assert_eq!(
                 result.reconcile_datetime,
                 NaiveDateTime::parse_from_str("2014-12-24 10:59:00", "%Y-%m-%d %H:%M:%S").ok()
@@ -423,7 +500,7 @@ mod tests {
                 account_guid: "account_guid".to_string(),
                 memo: "memo".to_string(),
                 action: "action".to_string(),
-                reconcile_state: false,
+                reconcile_state: ReconcileState::NotReconciled,
                 reconcile_date: NaiveDateTime::parse_from_str(
                     "2014-12-24 10:59:00",
                     "%Y-%m-%d %H:%M:%S",
@@ -444,7 +521,7 @@ mod tests {
             assert_eq!(result.account_guid, "account_guid");
             assert_eq!(result.memo, "memo");
             assert_eq!(result.action, "action");
-            assert_eq!(result.reconcile_state, false);
+            assert_eq!(result.reconcile_state, ReconcileState::NotReconciled);
             assert_eq!(
                 result.reconcile_datetime,
                 NaiveDateTime::parse_from_str("2014-12-24 10:59:00", "%Y-%m-%d %H:%M:%S").ok()

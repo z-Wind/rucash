@@ -11,6 +11,7 @@ use tracing::instrument;
 
 use super::SQLiteQuery;
 use crate::error::Error;
+use crate::model::ReconcileState;
 use crate::query::{SplitQ, SplitT};
 
 #[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Hash)]
@@ -20,13 +21,22 @@ pub struct Split {
     pub account_guid: String,
     pub memo: String,
     pub action: String,
-    pub reconcile_state: String,
+    pub reconcile_state: ReconcileState,
     pub reconcile_date: Option<NaiveDateTime>,
     pub value_num: i64,
     pub value_denom: NonZeroI64,
     pub quantity_num: i64,
     pub quantity_denom: NonZeroI64,
     pub lot_guid: Option<String>,
+}
+
+impl rusqlite::types::FromSql for ReconcileState {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        value
+            .as_str()?
+            .parse()
+            .map_err(|e| rusqlite::types::FromSqlError::Other(Box::new(e)))
+    }
 }
 
 impl<'a> TryFrom<&'a Row<'a>> for Split {
@@ -66,8 +76,8 @@ impl SplitT for Split {
     fn action(&self) -> &str {
         &self.action
     }
-    fn reconcile_state(&self) -> bool {
-        self.reconcile_state == "y" || self.reconcile_state == "Y"
+    fn reconcile_state(&self) -> ReconcileState {
+        self.reconcile_state
     }
     fn reconcile_datetime(&self) -> Option<NaiveDateTime> {
         let datetime = self.reconcile_date?;
@@ -238,6 +248,25 @@ impl SplitQ for SQLiteQuery {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_try_from_row_reconcile_state() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let parse = |state: &str| {
+            conn.query_row(
+                "SELECT 'g', 't', 'a', '', '', ?1, NULL, 1, 1, 1, 1, NULL",
+                [state],
+                |row| Split::try_from(row),
+            )
+        };
+
+        assert_eq!(parse("c").unwrap().reconcile_state, ReconcileState::Cleared);
+        assert_eq!(
+            parse("y").unwrap().reconcile_state,
+            ReconcileState::Reconciled
+        );
+        assert!(parse("x").is_err());
+    }
+
     #[cfg(not(feature = "decimal"))]
     use float_cmp::assert_approx_eq;
     use pretty_assertions::assert_eq;
@@ -302,7 +331,7 @@ mod tests {
         assert_eq!(result.account_guid(), "93fc043c3062aaa1297b30e543d2cd0d");
         assert_eq!(result.memo(), "");
         assert_eq!(result.action(), "");
-        assert_eq!(result.reconcile_state(), false);
+        assert_eq!(result.reconcile_state(), ReconcileState::NotReconciled);
         assert_eq!(result.reconcile_datetime(), None);
         assert_eq!(result.lot_guid(), "");
         #[cfg(not(feature = "decimal"))]

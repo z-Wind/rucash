@@ -10,6 +10,7 @@ use tracing::instrument;
 
 use super::XMLQuery;
 use crate::error::Error;
+use crate::model::ReconcileState;
 use crate::query::{SplitQ, SplitT};
 
 #[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Hash)]
@@ -19,7 +20,7 @@ pub struct Split {
     pub account_guid: String,
     pub memo: String,
     pub action: String,
-    pub reconcile_state: bool,
+    pub reconcile_state: ReconcileState,
     pub reconcile_date: Option<NaiveDateTime>,
     pub value_num: i64,
     pub value_denom: NonZeroI64,
@@ -71,7 +72,7 @@ impl Default for Split {
             account_guid: String::default(),
             memo: String::default(),
             action: String::default(),
-            reconcile_state: false,
+            reconcile_state: ReconcileState::NotReconciled,
             reconcile_date: None,
             value_num: 0,
             value_denom: super::DENOM_ONE,
@@ -122,7 +123,13 @@ impl Split {
                         .map_or_default(std::string::ToString::to_string);
                 }
                 "reconciled-state" => {
-                    split.reconcile_state = child.text().is_some_and(|x| x != "n");
+                    split.reconcile_state = child
+                        .text()
+                        .ok_or_else(|| Error::XMLMissingField {
+                            model: "Split".to_string(),
+                            field: "reconciled-state".to_string(),
+                        })?
+                        .parse()?;
                 }
                 "reconcile-date" => {
                     split.reconcile_date = child
@@ -174,7 +181,7 @@ impl SplitT for Split {
     fn action(&self) -> &str {
         &self.action
     }
-    fn reconcile_state(&self) -> bool {
+    fn reconcile_state(&self) -> ReconcileState {
         self.reconcile_state
     }
     fn reconcile_datetime(&self) -> Option<NaiveDateTime> {
@@ -340,7 +347,7 @@ mod tests {
         assert_eq!(split.account_guid, "93fc043c3062aaa1297b30e543d2cd0d");
         assert_eq!(split.memo, "");
         assert_eq!(split.action, "");
-        assert_eq!(split.reconcile_state, true);
+        assert_eq!(split.reconcile_state, ReconcileState::Reconciled);
         assert_eq!(
             split.reconcile_date,
             Some("2013-01-23T15:59:59".parse().unwrap(),)
@@ -374,7 +381,7 @@ mod tests {
         assert_eq!(result.account_guid(), "93fc043c3062aaa1297b30e543d2cd0d");
         assert_eq!(result.memo(), "");
         assert_eq!(result.action(), "");
-        assert_eq!(result.reconcile_state(), false);
+        assert_eq!(result.reconcile_state(), ReconcileState::NotReconciled);
         assert_eq!(result.reconcile_datetime(), None);
         assert_eq!(result.lot_guid(), "");
         #[cfg(not(feature = "decimal"))]

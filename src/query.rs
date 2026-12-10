@@ -206,7 +206,7 @@ pub trait SplitT {
     fn account_guid(&self) -> &str;
     fn memo(&self) -> &str;
     fn action(&self) -> &str;
-    fn reconcile_state(&self) -> bool;
+    fn reconcile_state(&self) -> crate::model::ReconcileState;
     fn reconcile_datetime(&self) -> Option<NaiveDateTime>;
     fn lot_guid(&self) -> &str;
     fn value(&self) -> crate::Num;
@@ -717,7 +717,10 @@ mod tests {
                 assert_eq!(result.account_guid(), "93fc043c3062aaa1297b30e543d2cd0d");
                 assert_eq!(result.memo(), "");
                 assert_eq!(result.action(), "");
-                assert!(!result.reconcile_state());
+                assert_eq!(
+                    result.reconcile_state(),
+                    crate::model::ReconcileState::NotReconciled
+                );
                 assert_eq!(result.reconcile_datetime(), None);
                 assert_eq!(result.lot_guid(), "");
                 #[cfg(not(feature = "decimal"))]
@@ -1177,7 +1180,10 @@ mod tests {
                 assert_eq!(result.account_guid(), "93fc043c3062aaa1297b30e543d2cd0d");
                 assert_eq!(result.memo(), "");
                 assert_eq!(result.action(), "");
-                assert!(!result.reconcile_state());
+                assert_eq!(
+                    result.reconcile_state(),
+                    crate::model::ReconcileState::NotReconciled
+                );
                 assert_eq!(result.reconcile_datetime(), None);
                 assert_eq!(result.lot_guid(), "");
                 #[cfg(not(feature = "decimal"))]
@@ -1637,7 +1643,10 @@ mod tests {
                 assert_eq!(result.account_guid(), "93fc043c3062aaa1297b30e543d2cd0d");
                 assert_eq!(result.memo(), "");
                 assert_eq!(result.action(), "");
-                assert!(!result.reconcile_state());
+                assert_eq!(
+                    result.reconcile_state(),
+                    crate::model::ReconcileState::NotReconciled
+                );
                 assert_eq!(result.reconcile_datetime(), None);
                 assert_eq!(result.lot_guid(), "");
                 #[cfg(not(feature = "decimal"))]
@@ -2090,7 +2099,10 @@ mod tests {
                 assert_eq!(result.account_guid(), "93fc043c3062aaa1297b30e543d2cd0d");
                 assert_eq!(result.memo(), "");
                 assert_eq!(result.action(), "");
-                assert!(!result.reconcile_state());
+                assert_eq!(
+                    result.reconcile_state(),
+                    crate::model::ReconcileState::NotReconciled
+                );
                 assert_eq!(result.reconcile_datetime(), None);
                 assert_eq!(result.lot_guid(), "");
                 #[cfg(not(feature = "decimal"))]

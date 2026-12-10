@@ -9,6 +9,7 @@ use std::num::NonZeroI64;
 use tracing::instrument;
 
 use crate::error::Error;
+use crate::model::ReconcileState;
 use crate::query::postgresql::PostgreSQLQuery;
 use crate::query::{SplitQ, SplitT};
 
@@ -19,7 +20,8 @@ pub struct Split {
     pub account_guid: String,
     pub memo: String,
     pub action: String,
-    pub reconcile_state: String,
+    #[sqlx(try_from = "String")]
+    pub reconcile_state: ReconcileState,
     pub reconcile_date: Option<NaiveDateTime>,
     pub value_num: i64,
     #[sqlx(try_from = "i64")]
@@ -46,8 +48,8 @@ impl SplitT for Split {
     fn action(&self) -> &str {
         &self.action
     }
-    fn reconcile_state(&self) -> bool {
-        self.reconcile_state == "y" || self.reconcile_state == "Y"
+    fn reconcile_state(&self) -> ReconcileState {
+        self.reconcile_state
     }
     fn reconcile_datetime(&self) -> Option<NaiveDateTime> {
         let datetime = self.reconcile_date?;
@@ -211,7 +213,7 @@ mod tests {
         assert_eq!(result.account_guid(), "93fc043c3062aaa1297b30e543d2cd0d");
         assert_eq!(result.memo(), "");
         assert_eq!(result.action(), "");
-        assert_eq!(result.reconcile_state(), false);
+        assert_eq!(result.reconcile_state(), ReconcileState::NotReconciled);
         assert_eq!(result.reconcile_datetime(), None);
         assert_eq!(result.lot_guid(), "");
         #[cfg(not(feature = "decimal"))]

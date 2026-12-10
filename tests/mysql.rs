@@ -267,7 +267,10 @@ mod split {
         assert_eq!(split.account_guid, "93fc043c3062aaa1297b30e543d2cd0d");
         assert_eq!(split.memo, "");
         assert_eq!(split.action, "");
-        assert_eq!(split.reconcile_state, false);
+        assert_eq!(
+            split.reconcile_state,
+            rucash::model::ReconcileState::NotReconciled
+        );
         assert_eq!(split.reconcile_datetime, None);
 
         #[cfg(not(feature = "decimal"))]
