@@ -27,17 +27,13 @@ where
         let query = Arc::new(query);
         let exchange_graph = Exchange::new(query.clone())
             .await
-            .inspect_err(|e| tracing::error!("failed to rebuild exchange graph: {e}"))?;
+            .inspect_err(|e| tracing::error!("failed to build exchange graph: {e}"))?;
         let exchange_graph = Arc::new(Mutex::new(exchange_graph));
 
         let book = Self {
             query,
             exchange_graph,
         };
-
-        book.update_exchange_graph()
-            .await
-            .inspect_err(|e| tracing::error!("failed to update exchange graph: {e}"))?;
 
         tracing::info!("book created successfully");
         Ok(book)
