@@ -806,7 +806,7 @@ mod tests {
                 .await
                 .unwrap()
                 .into_iter()
-                .find(|x| x.guid == "EUR")
+                .find(|x| x.guid == "CURRENCY::EUR")
                 .unwrap();
             let accounts = commodity.accounts().await.unwrap();
             assert_eq!(accounts.len(), 14);
@@ -821,7 +821,7 @@ mod tests {
                 .await
                 .unwrap()
                 .into_iter()
-                .find(|x| x.guid == "EUR")
+                .find(|x| x.guid == "CURRENCY::EUR")
                 .unwrap();
             let transactions = commodity.transactions().await.unwrap();
             assert_eq!(transactions.len(), 11);
@@ -836,7 +836,7 @@ mod tests {
                 .await
                 .unwrap()
                 .into_iter()
-                .find(|x| x.guid == "EUR")
+                .find(|x| x.guid == "CURRENCY::EUR")
                 .unwrap();
             let prices = commodity.as_commodity_prices().await.unwrap();
             assert_eq!(prices.len(), 1);
@@ -851,7 +851,7 @@ mod tests {
                 .await
                 .unwrap()
                 .into_iter()
-                .find(|x| x.guid == "EUR")
+                .find(|x| x.guid == "CURRENCY::EUR")
                 .unwrap();
             let prices = commodity.as_currency_prices().await.unwrap();
             assert_eq!(prices.len(), 2);
@@ -866,7 +866,7 @@ mod tests {
                 .await
                 .unwrap()
                 .into_iter()
-                .find(|x| x.guid == "EUR")
+                .find(|x| x.guid == "CURRENCY::EUR")
                 .unwrap();
             let prices = commodity.as_commodity_or_currency_prices().await.unwrap();
             assert_eq!(prices.len(), 3);
@@ -882,14 +882,14 @@ mod tests {
                 .await
                 .unwrap()
                 .into_iter()
-                .find(|x| x.guid == "ADF")
+                .find(|x| x.guid == "CURRENCY::ADF")
                 .unwrap();
             let currency = book
                 .commodities()
                 .await
                 .unwrap()
                 .into_iter()
-                .find(|x| x.guid == "AED")
+                .find(|x| x.guid == "CURRENCY::AED")
                 .unwrap();
 
             let rate = commodity.sell(&currency, &book).await.unwrap();
@@ -912,14 +912,14 @@ mod tests {
                 .await
                 .unwrap()
                 .into_iter()
-                .find(|x| x.guid == "AED")
+                .find(|x| x.guid == "CURRENCY::AED")
                 .unwrap();
             let currency = book
                 .commodities()
                 .await
                 .unwrap()
                 .into_iter()
-                .find(|x| x.guid == "EUR")
+                .find(|x| x.guid == "CURRENCY::EUR")
                 .unwrap();
 
             let rate = commodity.sell(&currency, &book).await.unwrap();
@@ -945,14 +945,14 @@ mod tests {
                 .await
                 .unwrap()
                 .into_iter()
-                .find(|x| x.guid == "USD")
+                .find(|x| x.guid == "CURRENCY::USD")
                 .unwrap();
             let currency = book
                 .commodities()
                 .await
                 .unwrap()
                 .into_iter()
-                .find(|x| x.guid == "AED")
+                .find(|x| x.guid == "CURRENCY::AED")
                 .unwrap();
 
             let rate = commodity.sell(&currency, &book).await.unwrap();

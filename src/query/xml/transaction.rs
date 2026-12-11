@@ -60,15 +60,8 @@ impl TryFrom<Node<'_, '_>> for Transaction {
                         .to_string();
                 }
                 "currency" => {
-                    transaction.currency_guid = child
-                        .children()
-                        .find(|n| n.has_tag_name("id"))
-                        .and_then(|n| n.text())
-                        .map(std::string::ToString::to_string)
-                        .ok_or_else(|| Error::XMLMissingField {
-                            model: "Transaction".to_string(),
-                            field: "currency_guid".to_string(),
-                        })?;
+                    transaction.currency_guid =
+                        super::commodity_ref(child, "Transaction", "currency")?;
                 }
                 "num" => {
                     transaction.num = child
@@ -264,7 +257,7 @@ mod tests {
         let transaction = Transaction::try_from(n).unwrap();
 
         assert_eq!(transaction.guid, "6c8876003c4a6026e38e3afb67d6f2b1");
-        assert_eq!(transaction.currency_guid, "EUR");
+        assert_eq!(transaction.currency_guid, "CURRENCY::EUR");
         assert_eq!(transaction.num, "");
         assert_eq!(
             transaction
@@ -293,7 +286,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(result.guid(), "6c8876003c4a6026e38e3afb67d6f2b1");
-        assert_eq!(result.currency_guid(), "EUR");
+        assert_eq!(result.currency_guid(), "CURRENCY::EUR");
         assert_eq!(result.num(), "");
         assert_eq!(
             result.post_datetime(),
@@ -336,7 +329,7 @@ mod tests {
     #[test(tokio::test)]
     async fn test_currency_guid() {
         let query = setup().await;
-        let result = query.currency("EUR").await.unwrap();
+        let result = query.currency("CURRENCY::EUR").await.unwrap();
 
         assert_eq!(result.len(), 11);
     }

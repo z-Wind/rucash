@@ -349,6 +349,35 @@ impl XMLQuery {
 
 impl Query for XMLQuery {}
 
+/// The identifier used for a commodity in the XML backend: `GnuCash`'s official
+/// unique name `namespace::mnemonic` (see `gnc_commodity_get_unique_name`).
+///
+/// XML files have no commodity GUIDs; `GnuCash` identifies a commodity by the
+/// (namespace, mnemonic) pair, and the mnemonic alone is ambiguous across
+/// namespaces (e.g. the same ticker on two exchanges).
+pub(super) fn commodity_unique_name(namespace: &str, mnemonic: &str) -> String {
+    format!("{namespace}::{mnemonic}")
+}
+
+/// Reads a commodity reference (`<cmdty:space>` + `<cmdty:id>`) such as an
+/// account's `<act:commodity>`, returning its [`commodity_unique_name`].
+pub(super) fn commodity_ref(
+    node: roxmltree::Node,
+    model: &str,
+    field: &str,
+) -> Result<String, Error> {
+    let part = |tag: &str| {
+        node.children()
+            .find(|n| n.has_tag_name(tag))
+            .and_then(|n| n.text())
+            .ok_or_else(|| Error::XMLMissingField {
+                model: model.to_string(),
+                field: format!("{field}.{tag}"),
+            })
+    };
+    Ok(commodity_unique_name(part("space")?, part("id")?))
+}
+
 /// Parse a `GnuCash` `ts:date` such as `"2014-12-24 10:59:00 +0800"` into UTC.
 ///
 /// The SQL backends store UTC, so the offset must be applied rather than

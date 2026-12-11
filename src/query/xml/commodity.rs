@@ -56,14 +56,13 @@ impl TryFrom<Node<'_, '_>> for Commodity {
         for child in n.children() {
             match child.tag_name().name() {
                 "id" => {
-                    commodity.guid = child
+                    commodity.mnemonic = child
                         .text()
                         .ok_or_else(|| Error::XMLMissingField {
                             model: "Commodity".to_string(),
-                            field: "guid".to_string(),
+                            field: "mnemonic".to_string(),
                         })?
                         .to_string();
-                    commodity.mnemonic = commodity.guid.clone();
                 }
                 "space" => {
                     commodity.namespace = child
@@ -95,6 +94,19 @@ impl TryFrom<Node<'_, '_>> for Commodity {
                 _ => {}
             }
         }
+
+        for (value, field) in [
+            (&commodity.namespace, "namespace"),
+            (&commodity.mnemonic, "mnemonic"),
+        ] {
+            if value.is_empty() {
+                return Err(Error::XMLMissingField {
+                    model: "Commodity".to_string(),
+                    field: field.to_string(),
+                });
+            }
+        }
+        commodity.guid = super::commodity_unique_name(&commodity.namespace, &commodity.mnemonic);
 
         Ok(commodity)
     }
@@ -242,7 +254,7 @@ mod tests {
 
         let commodity = Commodity::try_from(n).unwrap();
 
-        assert_eq!(commodity.guid, "EUR");
+        assert_eq!(commodity.guid, "CURRENCY::EUR");
         assert_eq!(commodity.namespace, "CURRENCY");
         assert_eq!(commodity.mnemonic, "EUR");
         assert_eq!(commodity.fullname, None);
@@ -253,12 +265,55 @@ mod tests {
         assert_eq!(commodity.quote_tz, None);
     }
 
+    fn parse_commodities(body: &str) -> Vec<Result<Commodity, Error>> {
+        let data = format!(
+            r#"<?xml version="1.0" encoding="utf-8" ?>
+            <gnc-v2 xmlns:gnc="http://www.gnucash.org/XML/gnc"
+                    xmlns:cmdty="http://www.gnucash.org/XML/cmdty">{body}</gnc-v2>"#
+        );
+        let doc = Document::parse(&data).unwrap();
+        doc.descendants()
+            .filter(|n| n.has_tag_name("commodity"))
+            .map(Commodity::try_from)
+            .collect()
+    }
+
+    #[test]
+    fn test_same_mnemonic_in_different_namespaces() {
+        let result = parse_commodities(
+            r"<gnc:commodity version='2.0.0'>
+                <cmdty:space>NASDAQ</cmdty:space><cmdty:id>FOO</cmdty:id>
+            </gnc:commodity>
+            <gnc:commodity version='2.0.0'>
+                <cmdty:space>NYSE</cmdty:space><cmdty:id>FOO</cmdty:id>
+            </gnc:commodity>",
+        );
+        let guids: Vec<_> = result.into_iter().map(|c| c.unwrap().guid).collect();
+        assert_eq!(guids, ["NASDAQ::FOO", "NYSE::FOO"]);
+    }
+
+    #[test]
+    fn test_missing_namespace_or_mnemonic_is_rejected() {
+        let result = parse_commodities(
+            r"<gnc:commodity version='2.0.0'><cmdty:id>FOO</cmdty:id></gnc:commodity>
+            <gnc:commodity version='2.0.0'><cmdty:space>NASDAQ</cmdty:space></gnc:commodity>",
+        );
+        let fields: Vec<_> = result
+            .into_iter()
+            .map(|r| match r {
+                Err(Error::XMLMissingField { field, .. }) => field,
+                other => panic!("expected XMLMissingField, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(fields, ["namespace", "mnemonic"]);
+    }
+
     #[test(tokio::test)]
     async fn test_commodity() {
         let query = setup().await;
-        let result = query.guid("EUR").await.unwrap().unwrap();
+        let result = query.guid("CURRENCY::EUR").await.unwrap().unwrap();
 
-        assert_eq!(result.guid(), "EUR");
+        assert_eq!(result.guid(), "CURRENCY::EUR");
         assert_eq!(result.namespace(), "CURRENCY");
         assert_eq!(result.mnemonic(), "EUR");
         assert_eq!(result.fullname(), "");
@@ -279,8 +334,8 @@ mod tests {
     #[test(tokio::test)]
     async fn test_guid() {
         let query = setup().await;
-        let result = query.guid("EUR").await.unwrap().unwrap();
-        assert_eq!(result.guid, "EUR");
+        let result = query.guid("CURRENCY::EUR").await.unwrap().unwrap();
+        assert_eq!(result.guid, "CURRENCY::EUR");
     }
 
     #[test(tokio::test)]

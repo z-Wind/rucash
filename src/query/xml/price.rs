@@ -91,26 +91,10 @@ impl TryFrom<Node<'_, '_>> for Price {
                         .to_string();
                 }
                 "commodity" => {
-                    price.commodity_guid = child
-                        .children()
-                        .find(|n| n.has_tag_name("id"))
-                        .and_then(|n| n.text())
-                        .map(std::string::ToString::to_string)
-                        .ok_or_else(|| Error::XMLMissingField {
-                            model: "Price".to_string(),
-                            field: "commodity_guid".to_string(),
-                        })?;
+                    price.commodity_guid = super::commodity_ref(child, "Price", "commodity")?;
                 }
                 "currency" => {
-                    price.currency_guid = child
-                        .children()
-                        .find(|n| n.has_tag_name("id"))
-                        .and_then(|n| n.text())
-                        .map(std::string::ToString::to_string)
-                        .ok_or_else(|| Error::XMLMissingField {
-                            model: "Price".to_string(),
-                            field: "currency_guid".to_string(),
-                        })?;
+                    price.currency_guid = super::commodity_ref(child, "Price", "currency")?;
                 }
                 "time" => {
                     price.date = child
@@ -361,8 +345,8 @@ mod tests {
         let price = Price::try_from(n).unwrap();
 
         assert_eq!(price.guid, "0d6684f44fb018e882de76094ed9c433");
-        assert_eq!(price.commodity_guid, "ADF");
-        assert_eq!(price.currency_guid, "AED");
+        assert_eq!(price.commodity_guid, "CURRENCY::ADF");
+        assert_eq!(price.currency_guid, "CURRENCY::AED");
         assert_eq!(
             price.date.format("%Y-%m-%d %H:%M:%S").to_string(),
             "2018-02-20 23:00:00"
@@ -387,8 +371,8 @@ mod tests {
             .unwrap();
 
         assert_eq!(result.guid(), "0d6684f44fb018e882de76094ed9c433");
-        assert_eq!(result.commodity_guid(), "ADF");
-        assert_eq!(result.currency_guid(), "AED");
+        assert_eq!(result.commodity_guid(), "CURRENCY::ADF");
+        assert_eq!(result.currency_guid(), "CURRENCY::AED");
         assert_eq!(
             result.datetime(),
             NaiveDateTime::parse_from_str("2018-02-20 23:00:00", "%Y-%m-%d %H:%M:%S").unwrap()
@@ -426,7 +410,7 @@ mod tests {
     #[test(tokio::test)]
     async fn test_commodity_guid() {
         let query = setup().await;
-        let result = query.commodity("ADF").await.unwrap();
+        let result = query.commodity("CURRENCY::ADF").await.unwrap();
 
         #[cfg(not(feature = "decimal"))]
         assert_approx_eq!(f64, result[0].value(), 1.5);
@@ -438,11 +422,11 @@ mod tests {
     async fn test_currency_guid() {
         let query = setup().await;
         let result: Vec<_> = query
-            .currency("AED")
+            .currency("CURRENCY::AED")
             .await
             .unwrap()
             .into_iter()
-            .filter(|p| p.commodity_guid == "ADF")
+            .filter(|p| p.commodity_guid == "CURRENCY::ADF")
             .collect();
 
         #[cfg(not(feature = "decimal"))]
@@ -454,7 +438,7 @@ mod tests {
     #[test(tokio::test)]
     async fn test_commodity_or_currency_guid() {
         let query = setup().await;
-        let result = query.commodity_or_currency("AED").await.unwrap();
+        let result = query.commodity_or_currency("CURRENCY::AED").await.unwrap();
         assert_eq!(result.len(), 4);
     }
 }

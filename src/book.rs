@@ -739,14 +739,14 @@ mod tests {
                 .await
                 .unwrap()
                 .into_iter()
-                .find(|x| x.guid == "ADF")
+                .find(|x| x.guid == "CURRENCY::ADF")
                 .unwrap();
             let currency = book
                 .commodities()
                 .await
                 .unwrap()
                 .into_iter()
-                .find(|x| x.guid == "AED")
+                .find(|x| x.guid == "CURRENCY::AED")
                 .unwrap();
 
             let rate = book.exchange(&commodity, &currency).await.unwrap();

@@ -104,11 +104,8 @@ impl TryFrom<Node<'_, '_>> for Account {
                         .to_string();
                 }
                 "commodity" => {
-                    account.commodity_guid = child
-                        .children()
-                        .find(|n| n.has_tag_name("id"))
-                        .and_then(|n| n.text())
-                        .map(std::string::ToString::to_string);
+                    account.commodity_guid =
+                        Some(super::commodity_ref(child, "Account", "commodity")?);
                 }
                 "commodity-scu" => {
                     account.commodity_scu = child.text().map_or(Ok(0), str::parse::<i64>)?;
@@ -341,7 +338,7 @@ mod tests {
         assert_eq!(account.guid, "fcd795021c976ba75621ec39e75f6214");
         assert_eq!(account.name, "Asset");
         assert_eq!(account.account_type, "ASSET");
-        assert_eq!(account.commodity_guid.as_ref().unwrap(), "EUR");
+        assert_eq!(account.commodity_guid.as_ref().unwrap(), "CURRENCY::EUR");
         assert_eq!(account.commodity_scu, 100);
         assert_eq!(account.non_std_scu, 0);
         assert_eq!(
@@ -366,7 +363,7 @@ mod tests {
         assert_eq!(result.guid(), "fcd795021c976ba75621ec39e75f6214");
         assert_eq!(result.name(), "Asset");
         assert_eq!(result.account_type(), "ASSET");
-        assert_eq!(result.commodity_guid(), "EUR");
+        assert_eq!(result.commodity_guid(), "CURRENCY::EUR");
         assert_eq!(result.commodity_scu(), 100);
         assert_eq!(result.non_std_scu(), false);
         assert_eq!(result.parent_guid(), "00622dda21937b29e494179de5013f82");
@@ -398,7 +395,7 @@ mod tests {
     #[test(tokio::test)]
     async fn test_commodity_guid() {
         let query = setup().await;
-        let result = query.commodity("EUR").await.unwrap();
+        let result = query.commodity("CURRENCY::EUR").await.unwrap();
         assert_eq!(result.len(), 14);
     }
 

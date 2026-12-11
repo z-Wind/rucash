@@ -134,7 +134,7 @@ mod consistency {
             b: &rucash::model::Transaction<QB>,
         ) -> bool {
             assert_eq!(a.guid, b.guid);
-            // The GUID in the XML will be set to "USD" or similar
+            // XML identifies commodities by `namespace::mnemonic` (e.g. "CURRENCY::USD"), not a GUID
             // assert_eq!(a.currency_guid, b.currency_guid);
             assert_eq!(a.num, b.num);
             assert_eq!(a.post_datetime, b.post_datetime);
@@ -171,7 +171,7 @@ mod consistency {
             b: &rucash::model::Price<QB>,
         ) -> bool {
             assert_eq!(a.guid, b.guid);
-            // The GUID in the XML will be set to "USD" or similar
+            // XML identifies commodities by `namespace::mnemonic` (e.g. "CURRENCY::USD"), not a GUID
             // assert_eq!(a.commodity_guid, b.commodity_guid);
             // assert_eq!(a.currency_guid, b.currency_guid);
             assert_eq!(a.datetime, b.datetime);
@@ -209,7 +209,7 @@ mod consistency {
             b: &rucash::model::Commodity<QB>,
         ) -> bool {
             tracing::info!("a:{}\nb:{}\n\n", a.guid, b.guid);
-            // The GUID in the XML will be set to "USD" or similar
+            // XML identifies commodities by `namespace::mnemonic` (e.g. "CURRENCY::USD"), not a GUID
             // assert_eq!(a.guid, b.guid);
             assert_eq!(a.namespace, b.namespace);
             assert_eq!(a.mnemonic, b.mnemonic);
@@ -247,7 +247,7 @@ mod consistency {
             &v_sqlite,
             &v_xml
                 .into_iter()
-                .filter(|x| x.guid != "template")
+                .filter(|x| x.namespace != "template")
                 .collect::<Vec<_>>(),
             cmp
         ),);

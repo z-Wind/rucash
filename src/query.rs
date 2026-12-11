@@ -1793,7 +1793,7 @@ mod tests {
             #[test(tokio::test)]
             async fn test_commodity_guid() {
                 let query = setup().await;
-                let result = AccountQ::commodity(query, "EUR").await.unwrap();
+                let result = AccountQ::commodity(query, "CURRENCY::EUR").await.unwrap();
                 assert!(
                     result
                         .iter()
@@ -1849,7 +1849,10 @@ mod tests {
             #[test(tokio::test)]
             async fn test_guid() {
                 let query = setup().await;
-                let result = CommodityQ::guid(query, "FOO").await.unwrap().unwrap();
+                let result = CommodityQ::guid(query, "NASDAQ::FOO")
+                    .await
+                    .unwrap()
+                    .unwrap();
                 assert_eq!(result.fullname.as_ref().unwrap(), "Foo Inc");
             }
 
@@ -1889,7 +1892,7 @@ mod tests {
             #[test(tokio::test)]
             async fn test_commodity_guid() {
                 let query = setup().await;
-                let result = PriceQ::commodity(query, "ADF").await.unwrap();
+                let result = PriceQ::commodity(query, "CURRENCY::ADF").await.unwrap();
 
                 #[cfg(not(feature = "decimal"))]
                 assert_approx_eq!(f64, result[0].value(), 1.5);
@@ -1900,11 +1903,11 @@ mod tests {
             #[test(tokio::test)]
             async fn test_currency_guid() {
                 let query = setup().await;
-                let result: Vec<_> = PriceQ::currency(query, "AED")
+                let result: Vec<_> = PriceQ::currency(query, "CURRENCY::AED")
                     .await
                     .unwrap()
                     .into_iter()
-                    .filter(|p| p.commodity_guid == "ADF")
+                    .filter(|p| p.commodity_guid == "CURRENCY::ADF")
                     .collect();
 
                 #[cfg(not(feature = "decimal"))]
@@ -1916,7 +1919,9 @@ mod tests {
             #[test(tokio::test)]
             async fn test_commodity_or_currency_guid() {
                 let query = setup().await;
-                let result = PriceQ::commodity_or_currency(query, "AED").await.unwrap();
+                let result = PriceQ::commodity_or_currency(query, "CURRENCY::AED")
+                    .await
+                    .unwrap();
                 assert_eq!(result.len(), 4);
             }
         }
@@ -2000,7 +2005,9 @@ mod tests {
             #[test(tokio::test)]
             async fn test_currency_guid() {
                 let query = setup().await;
-                let result = TransactionQ::currency(query, "EUR").await.unwrap();
+                let result = TransactionQ::currency(query, "CURRENCY::EUR")
+                    .await
+                    .unwrap();
 
                 assert_eq!(result.len(), 11);
             }
@@ -2021,7 +2028,7 @@ mod tests {
                 assert_eq!(result.guid(), "fcd795021c976ba75621ec39e75f6214");
                 assert_eq!(result.name(), "Asset");
                 assert_eq!(result.account_type(), "ASSET");
-                assert_eq!(result.commodity_guid(), "EUR");
+                assert_eq!(result.commodity_guid(), "CURRENCY::EUR");
                 assert_eq!(result.commodity_scu(), 100);
                 assert!(!result.non_std_scu());
                 assert_eq!(result.parent_guid(), "00622dda21937b29e494179de5013f82");
@@ -2039,9 +2046,12 @@ mod tests {
             #[test(tokio::test)]
             async fn test_trait_fn() {
                 let query = setup().await;
-                let result = CommodityQ::guid(query, "EUR").await.unwrap().unwrap();
+                let result = CommodityQ::guid(query, "CURRENCY::EUR")
+                    .await
+                    .unwrap()
+                    .unwrap();
 
-                assert_eq!(result.guid(), "EUR");
+                assert_eq!(result.guid(), "CURRENCY::EUR");
                 assert_eq!(result.namespace(), "CURRENCY");
                 assert_eq!(result.mnemonic(), "EUR");
                 assert_eq!(result.fullname(), "");
@@ -2066,8 +2076,8 @@ mod tests {
                     .unwrap();
 
                 assert_eq!(result.guid(), "0d6684f44fb018e882de76094ed9c433");
-                assert_eq!(result.commodity_guid(), "ADF");
-                assert_eq!(result.currency_guid(), "AED");
+                assert_eq!(result.commodity_guid(), "CURRENCY::ADF");
+                assert_eq!(result.currency_guid(), "CURRENCY::AED");
                 assert_eq!(
                     result.datetime(),
                     NaiveDateTime::parse_from_str("2018-02-20 23:00:00", "%Y-%m-%d %H:%M:%S")
@@ -2129,7 +2139,7 @@ mod tests {
                     .unwrap();
 
                 assert_eq!(result.guid(), "6c8876003c4a6026e38e3afb67d6f2b1");
-                assert_eq!(result.currency_guid(), "EUR");
+                assert_eq!(result.currency_guid(), "CURRENCY::EUR");
                 assert_eq!(result.num(), "");
                 assert_eq!(
                     result.post_datetime(),
