@@ -16,7 +16,11 @@ use std::sync::Arc;
 use crate::error::Error;
 
 /// Wraps backend rows into models that share the same query handle.
-fn wrap_all<Q, T, M>(items: &[T], query: &Arc<Q>, wrap: impl Fn(&T, Arc<Q>) -> M) -> Vec<M> {
+pub(crate) fn wrap_all<Q, T, M>(
+    items: &[T],
+    query: &Arc<Q>,
+    wrap: impl Fn(&T, Arc<Q>) -> M,
+) -> Vec<M> {
     items.iter().map(|item| wrap(item, query.clone())).collect()
 }
 

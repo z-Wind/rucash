@@ -2,7 +2,6 @@
 
 use chrono::NaiveDateTime;
 use roxmltree::Node;
-use std::sync::Arc;
 use tracing::instrument;
 
 use super::XMLQuery;
@@ -17,30 +16,6 @@ pub struct Transaction {
     pub post_date: NaiveDateTime,
     pub enter_date: NaiveDateTime,
     pub description: Option<String>,
-}
-
-impl XMLQuery {
-    fn transaction_map(&self) -> Result<super::TransactionMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.transactions))
-    }
-
-    fn currency_transactions_map(&self) -> Result<super::TransactionsMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.currency_transactions))
-    }
 }
 
 impl TryFrom<Node<'_, '_>> for Transaction {
@@ -128,34 +103,17 @@ impl TransactionQ for XMLQuery {
 
     #[instrument(skip(self))]
     async fn all(&self) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching all transactions from xml");
-        let map = self
-            .transaction_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map.values().map(|x| (**x).clone()).collect())
+        Ok(super::values(&self.cache()?.transactions))
     }
 
     #[instrument(skip(self))]
     async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
-        tracing::debug!("fetching transaction by guid from xml");
-        let map = self
-            .transaction_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map.get(guid).map(|x| (**x).clone()))
+        Ok(super::get(&self.cache()?.transactions, guid))
     }
 
     #[instrument(skip(self))]
     async fn currency(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching transactions by currency_guid from xml");
-        let map = self
-            .currency_transactions_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map
-            .get(guid)
-            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect()))
+        Ok(super::group(&self.cache()?.currency_transactions, guid))
     }
 }
 

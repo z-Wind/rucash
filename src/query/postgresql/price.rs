@@ -2,8 +2,6 @@
 // ref: https://wiki.gnucash.org/wiki/SQL
 
 use chrono::NaiveDateTime;
-#[cfg(feature = "decimal")]
-use rust_decimal::Decimal;
 use sqlx::AssertSqlSafe;
 use std::num::NonZeroI64;
 use tracing::instrument;
@@ -45,15 +43,8 @@ impl PriceT for Price {
         self.r#type.as_deref().unwrap_or_default()
     }
 
-    #[cfg(not(feature = "decimal"))]
-    #[allow(clippy::cast_precision_loss)]
-    fn value(&self) -> f64 {
-        self.value_num as f64 / self.value_denom.get() as f64
-    }
-
-    #[cfg(feature = "decimal")]
-    fn value(&self) -> Decimal {
-        Decimal::new(self.value_num, 0) / Decimal::new(self.value_denom.get(), 0)
+    fn value(&self) -> crate::Num {
+        crate::query::fraction(self.value_num, self.value_denom)
     }
 }
 
@@ -136,6 +127,8 @@ mod tests {
     use tokio::sync::OnceCell;
 
     use super::*;
+    #[cfg(feature = "decimal")]
+    use rust_decimal::Decimal;
 
     #[cfg(feature = "schema")]
     // test schemas on compile time

@@ -1,7 +1,6 @@
 // ref: https://wiki.gnucash.org/wiki/GnuCash_XML_format
 
 use roxmltree::Node;
-use std::sync::Arc;
 use tracing::instrument;
 
 use super::XMLQuery;
@@ -19,30 +18,6 @@ pub struct Commodity {
     pub(crate) quote_flag: bool,
     pub(crate) quote_source: Option<String>,
     pub(crate) quote_tz: Option<String>,
-}
-
-impl XMLQuery {
-    fn commodity_map(&self) -> Result<super::CommodityMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.commodities))
-    }
-
-    fn namespace_commodities_map(&self) -> Result<super::CommoditiesMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.namespace_commodities))
-    }
 }
 
 impl TryFrom<Node<'_, '_>> for Commodity {
@@ -149,34 +124,20 @@ impl CommodityQ for XMLQuery {
 
     #[instrument(skip(self))]
     async fn all(&self) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching all commodities from xml");
-        let map = self
-            .commodity_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map.values().map(|x| (**x).clone()).collect())
+        Ok(super::values(&self.cache()?.commodities))
     }
 
     #[instrument(skip(self))]
     async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
-        tracing::debug!("fetching commodity by guid from xml");
-        let map = self
-            .commodity_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map.get(guid).map(|x| (**x).clone()))
+        Ok(super::get(&self.cache()?.commodities, guid))
     }
 
     #[instrument(skip(self))]
     async fn namespace(&self, namespace: &str) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching commodities by namespace from xml");
-        let map = self
-            .namespace_commodities_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map
-            .get(namespace)
-            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect()))
+        Ok(super::group(
+            &self.cache()?.namespace_commodities,
+            namespace,
+        ))
     }
 }
 

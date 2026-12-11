@@ -347,7 +347,39 @@ impl XMLQuery {
     }
 }
 
+impl XMLQuery {
+    /// A snapshot of the parsed file, reloaded first if the file changed.
+    ///
+    /// Cheap to clone: every map is behind an `Arc`.
+    fn cache(&self) -> Result<XMLCache, Error> {
+        self.update_cache()
+            .and_then(|()| {
+                self.cache
+                    .read()
+                    .map(|cache| cache.clone())
+                    .map_err(|e| Error::Internal(format!("Cache read lock poisoned: {e}")))
+            })
+            .inspect_err(|e| tracing::error!("failed to read xml cache: {e}"))
+    }
+}
+
 impl Query for XMLQuery {}
+
+/// Every item in `map`.
+fn values<T: Clone>(map: &HashMap<String, Arc<T>>) -> Vec<T> {
+    map.values().map(|x| T::clone(x)).collect()
+}
+
+/// The item stored under `key`, if any.
+fn get<T: Clone>(map: &HashMap<String, Arc<T>>, key: &str) -> Option<T> {
+    map.get(key).map(|x| T::clone(x))
+}
+
+/// The items grouped under `key`; empty if there are none.
+fn group<T: Clone>(map: &HashMap<String, Vec<Arc<T>>>, key: &str) -> Vec<T> {
+    map.get(key)
+        .map_or_default(|v| v.iter().map(|x| T::clone(x)).collect())
+}
 
 /// The identifier used for a commodity in the XML backend: `GnuCash`'s official
 /// unique name `namespace::mnemonic` (see `gnc_commodity_get_unique_name`).

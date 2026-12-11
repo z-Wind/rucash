@@ -4,7 +4,7 @@ use tracing::instrument;
 
 use crate::error::Error;
 use crate::exchange::Exchange;
-use crate::model::{Account, Commodity, Price, Split, Transaction};
+use crate::model::{Account, Commodity, Price, Split, Transaction, wrap_all};
 use crate::query::Query;
 
 #[derive(Debug, Clone)]
@@ -22,40 +22,20 @@ where
 {
     #[instrument(skip(query))]
     pub async fn new(query: Q) -> Result<Self, Error> {
-        tracing::debug!("creating new book instance");
-
         let query = Arc::new(query);
-        let exchange_graph = Exchange::new(query.clone())
+        let exchange = Exchange::new(query.clone())
             .await
             .inspect_err(|e| tracing::error!("failed to build exchange graph: {e}"))?;
-        let exchange_graph = Arc::new(Mutex::new(exchange_graph));
-
-        let book = Self {
+        Ok(Self {
             query,
-            exchange_graph,
-        };
-
-        tracing::info!("book created successfully");
-        Ok(book)
+            exchange_graph: Arc::new(Mutex::new(exchange)),
+        })
     }
 
     #[instrument(skip(self))]
     pub async fn accounts(&self) -> Result<Vec<Account<Q>>, Error> {
-        tracing::debug!("fetching all accounts");
-
-        let accounts = self
-            .query
-            .accounts()
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch accounts: {e}"))?;
-
-        let result: Vec<_> = accounts
-            .into_iter()
-            .map(|x| Account::from_with_query(&x, self.query.clone()))
-            .collect();
-
-        tracing::debug!(count = result.len(), "accounts fetched successfully");
-        Ok(result)
+        let items = self.query.accounts().await?;
+        Ok(wrap_all(&items, &self.query, Account::from_with_query))
     }
 
     #[instrument(skip(self))]
@@ -63,21 +43,8 @@ where
         &self,
         name: &str,
     ) -> Result<Vec<Account<Q>>, Error> {
-        tracing::debug!("searching accounts containing name: {name}");
-
-        let accounts = self
-            .query
-            .accounts_contains_name_ignore_case(name)
-            .await
-            .inspect_err(|e| tracing::error!("failed to search accounts: {e}"))?;
-
-        let result: Vec<_> = accounts
-            .into_iter()
-            .map(|x| Account::from_with_query(&x, self.query.clone()))
-            .collect();
-
-        tracing::debug!(count = result.len(), "found accounts matching name pattern");
-        Ok(result)
+        let items = self.query.accounts_contains_name_ignore_case(name).await?;
+        Ok(wrap_all(&items, &self.query, Account::from_with_query))
     }
 
     #[instrument(skip(self))]
@@ -107,97 +74,32 @@ where
 
     #[instrument(skip(self))]
     pub async fn splits(&self) -> Result<Vec<Split<Q>>, Error> {
-        tracing::debug!("fetching all splits");
-
-        let splits = self
-            .query
-            .splits()
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch splits: {e}"))?;
-
-        let result: Vec<_> = splits
-            .into_iter()
-            .map(|x| Split::from_with_query(&x, self.query.clone()))
-            .collect();
-
-        tracing::debug!(count = result.len(), "splits fetched successfully");
-        Ok(result)
+        let items = self.query.splits().await?;
+        Ok(wrap_all(&items, &self.query, Split::from_with_query))
     }
 
     #[instrument(skip(self))]
     pub async fn transactions(&self) -> Result<Vec<Transaction<Q>>, Error> {
-        tracing::debug!("fetching all transactions");
-
-        let transactions = self
-            .query
-            .transactions()
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch transactions: {e}"))?;
-
-        let result: Vec<_> = transactions
-            .into_iter()
-            .map(|x| Transaction::from_with_query(&x, self.query.clone()))
-            .collect();
-
-        tracing::debug!(count = result.len(), "transactions fetched successfully");
-        Ok(result)
+        let items = self.query.transactions().await?;
+        Ok(wrap_all(&items, &self.query, Transaction::from_with_query))
     }
 
     #[instrument(skip(self))]
     pub async fn prices(&self) -> Result<Vec<Price<Q>>, Error> {
-        tracing::debug!("fetching all prices");
-
-        let prices = self
-            .query
-            .prices()
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch prices: {e}"))?;
-
-        let result: Vec<_> = prices
-            .into_iter()
-            .map(|x| Price::from_with_query(&x, self.query.clone()))
-            .collect();
-
-        tracing::debug!(count = result.len(), "prices fetched successfully");
-        Ok(result)
+        let items = self.query.prices().await?;
+        Ok(wrap_all(&items, &self.query, Price::from_with_query))
     }
 
     #[instrument(skip(self))]
     pub async fn commodities(&self) -> Result<Vec<Commodity<Q>>, Error> {
-        tracing::debug!("fetching all commodities");
-
-        let commodities = self
-            .query
-            .commodities()
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch commodities: {e}"))?;
-
-        let result: Vec<_> = commodities
-            .into_iter()
-            .map(|x| Commodity::from_with_query(&x, self.query.clone()))
-            .collect();
-
-        tracing::debug!(count = result.len(), "commodities fetched successfully");
-        Ok(result)
+        let items = self.query.commodities().await?;
+        Ok(wrap_all(&items, &self.query, Commodity::from_with_query))
     }
 
     #[instrument(skip(self))]
     pub async fn currencies(&self) -> Result<Vec<Commodity<Q>>, Error> {
-        tracing::debug!("fetching all currencies");
-
-        let currencies = self
-            .query
-            .currencies()
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch currencies: {e}"))?;
-
-        let result: Vec<_> = currencies
-            .into_iter()
-            .map(|x| Commodity::from_with_query(&x, self.query.clone()))
-            .collect();
-
-        tracing::debug!(count = result.len(), "currencies fetched successfully");
-        Ok(result)
+        let items = self.query.currencies().await?;
+        Ok(wrap_all(&items, &self.query, Commodity::from_with_query))
     }
 
     #[instrument(skip(self, commodity, currency), fields(
@@ -209,35 +111,21 @@ where
         commodity: &Commodity<Q>,
         currency: &Commodity<Q>,
     ) -> Option<crate::Num> {
-        tracing::debug!("calculating exchange rate");
-
-        let result = {
-            self.exchange_graph
-                .lock()
-                .await
-                .calculate(commodity, currency)
-        };
-
-        if let Some(rate) = result {
-            tracing::debug!(?rate, "exchange rate calculated");
-            Some(rate)
-        } else {
+        let rate = self
+            .exchange_graph
+            .lock()
+            .await
+            .calculate(commodity, currency);
+        if rate.is_none() {
             tracing::warn!("no exchange rate path found");
-            None
         }
+        rate
     }
 
     #[instrument(skip(self))]
     pub async fn update_exchange_graph(&self) -> Result<(), Error> {
-        tracing::debug!("updating existing exchange graph");
-
-        let new_exchange = Exchange::new(self.query.clone()).await?;
-
-        {
-            let mut graph_lock = self.exchange_graph.lock().await;
-            *graph_lock = new_exchange;
-        }
-
+        let exchange = Exchange::new(self.query.clone()).await?;
+        *self.exchange_graph.lock().await = exchange;
         tracing::info!("exchange graph updated");
         Ok(())
     }

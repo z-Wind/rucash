@@ -3,8 +3,6 @@
 
 use chrono::{DateTime, NaiveDateTime};
 use rusqlite::Row;
-#[cfg(feature = "decimal")]
-use rust_decimal::Decimal;
 use std::num::NonZeroI64;
 use tracing::instrument;
 
@@ -89,26 +87,12 @@ impl SplitT for Split {
         self.lot_guid.as_deref().unwrap_or_default()
     }
 
-    #[cfg(not(feature = "decimal"))]
-    #[allow(clippy::cast_precision_loss)]
-    fn value(&self) -> f64 {
-        self.value_num as f64 / self.value_denom.get() as f64
+    fn value(&self) -> crate::Num {
+        crate::query::fraction(self.value_num, self.value_denom)
     }
 
-    #[cfg(feature = "decimal")]
-    fn value(&self) -> Decimal {
-        Decimal::new(self.value_num, 0) / Decimal::new(self.value_denom.get(), 0)
-    }
-
-    #[cfg(not(feature = "decimal"))]
-    #[allow(clippy::cast_precision_loss)]
-    fn quantity(&self) -> f64 {
-        self.quantity_num as f64 / self.quantity_denom.get() as f64
-    }
-
-    #[cfg(feature = "decimal")]
-    fn quantity(&self) -> Decimal {
-        Decimal::new(self.quantity_num, 0) / Decimal::new(self.quantity_denom.get(), 0)
+    fn quantity(&self) -> crate::Num {
+        crate::query::fraction(self.quantity_num, self.quantity_denom)
     }
 }
 
@@ -187,6 +171,8 @@ mod tests {
     use tokio::sync::OnceCell;
 
     use super::*;
+    #[cfg(feature = "decimal")]
+    use rust_decimal::Decimal;
 
     #[cfg(feature = "schema")]
     #[test]

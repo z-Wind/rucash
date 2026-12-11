@@ -2,10 +2,7 @@
 
 use chrono::{DateTime, NaiveDateTime};
 use roxmltree::Node;
-#[cfg(feature = "decimal")]
-use rust_decimal::Decimal;
 use std::num::NonZeroI64;
-use std::sync::Arc;
 use tracing::instrument;
 
 use super::XMLQuery;
@@ -27,41 +24,6 @@ pub struct Split {
     pub quantity_num: i64,
     pub quantity_denom: NonZeroI64,
     pub lot_guid: Option<String>,
-}
-
-impl XMLQuery {
-    fn split_map(&self) -> Result<super::SplitMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.splits))
-    }
-
-    fn account_splits_map(&self) -> Result<super::SplitsMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.account_splits))
-    }
-
-    fn transaction_splits_map(&self) -> Result<super::SplitsMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.transaction_splits))
-    }
 }
 
 impl Default for Split {
@@ -195,26 +157,12 @@ impl SplitT for Split {
         self.lot_guid.as_deref().unwrap_or_default()
     }
 
-    #[cfg(not(feature = "decimal"))]
-    #[allow(clippy::cast_precision_loss)]
-    fn value(&self) -> f64 {
-        self.value_num as f64 / self.value_denom.get() as f64
+    fn value(&self) -> crate::Num {
+        crate::query::fraction(self.value_num, self.value_denom)
     }
 
-    #[cfg(feature = "decimal")]
-    fn value(&self) -> Decimal {
-        Decimal::new(self.value_num, 0) / Decimal::new(self.value_denom.get(), 0)
-    }
-
-    #[cfg(not(feature = "decimal"))]
-    #[allow(clippy::cast_precision_loss)]
-    fn quantity(&self) -> f64 {
-        self.quantity_num as f64 / self.quantity_denom.get() as f64
-    }
-
-    #[cfg(feature = "decimal")]
-    fn quantity(&self) -> Decimal {
-        Decimal::new(self.quantity_num, 0) / Decimal::new(self.quantity_denom.get(), 0)
+    fn quantity(&self) -> crate::Num {
+        crate::query::fraction(self.quantity_num, self.quantity_denom)
     }
 }
 
@@ -223,46 +171,22 @@ impl SplitQ for XMLQuery {
 
     #[instrument(skip(self))]
     async fn all(&self) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching all splits from xml");
-        let map = self
-            .split_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map.values().map(|x| (**x).clone()).collect())
+        Ok(super::values(&self.cache()?.splits))
     }
 
     #[instrument(skip(self))]
     async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
-        tracing::debug!("fetching split by guid from xml");
-        let map = self
-            .split_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map.get(guid).map(|x| (**x).clone()))
+        Ok(super::get(&self.cache()?.splits, guid))
     }
 
     #[instrument(skip(self))]
     async fn account(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching splits by account_guid from xml");
-        let map = self
-            .account_splits_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map
-            .get(guid)
-            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect()))
+        Ok(super::group(&self.cache()?.account_splits, guid))
     }
 
     #[instrument(skip(self))]
     async fn transaction(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching splits by tx_guid from xml");
-        let map = self
-            .transaction_splits_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map
-            .get(guid)
-            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect()))
+        Ok(super::group(&self.cache()?.transaction_splits, guid))
     }
 }
 
@@ -276,6 +200,8 @@ mod tests {
     use tokio::sync::OnceCell;
 
     use super::*;
+    #[cfg(feature = "decimal")]
+    use rust_decimal::Decimal;
 
     static Q: OnceCell<XMLQuery> = OnceCell::const_new();
     async fn setup() -> &'static XMLQuery {

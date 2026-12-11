@@ -11,6 +11,19 @@ use chrono::NaiveDateTime;
 
 use crate::error::Error;
 
+/// Converts a `GnuCash` fraction (`num / denom`) to [`crate::Num`].
+#[cfg(not(feature = "decimal"))]
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn fraction(num: i64, denom: std::num::NonZeroI64) -> crate::Num {
+    num as f64 / denom.get() as f64
+}
+
+/// Converts a `GnuCash` fraction (`num / denom`) to [`crate::Num`].
+#[cfg(feature = "decimal")]
+pub(crate) fn fraction(num: i64, denom: std::num::NonZeroI64) -> crate::Num {
+    rust_decimal::Decimal::new(num, 0) / rust_decimal::Decimal::new(denom.get(), 0)
+}
+
 pub trait Query:
     Clone + Sync + Send + AccountQ + CommodityQ + PriceQ + SplitQ + TransactionQ
 {

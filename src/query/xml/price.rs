@@ -2,10 +2,7 @@
 
 use chrono::NaiveDateTime;
 use roxmltree::Node;
-#[cfg(feature = "decimal")]
-use rust_decimal::Decimal;
 use std::num::NonZeroI64;
-use std::sync::Arc;
 use tracing::instrument;
 
 use super::XMLQuery;
@@ -36,41 +33,6 @@ impl Default for Price {
             value_num: 0,
             value_denom: super::DENOM_ONE,
         }
-    }
-}
-
-impl XMLQuery {
-    fn price_map(&self) -> Result<super::PriceMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.prices))
-    }
-
-    fn commodity_prices_map(&self) -> Result<super::PricesMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.commodity_prices))
-    }
-
-    fn currency_prices_map(&self) -> Result<super::PricesMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.currency_prices))
     }
 }
 
@@ -153,15 +115,8 @@ impl PriceT for Price {
         self.r#type.as_deref().unwrap_or_default()
     }
 
-    #[cfg(not(feature = "decimal"))]
-    #[allow(clippy::cast_precision_loss)]
-    fn value(&self) -> f64 {
-        self.value_num as f64 / self.value_denom.get() as f64
-    }
-
-    #[cfg(feature = "decimal")]
-    fn value(&self) -> Decimal {
-        Decimal::new(self.value_num, 0) / Decimal::new(self.value_denom.get(), 0)
+    fn value(&self) -> crate::Num {
+        crate::query::fraction(self.value_num, self.value_denom)
     }
 }
 
@@ -170,70 +125,37 @@ impl PriceQ for XMLQuery {
 
     #[instrument(skip(self))]
     async fn all(&self) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching all prices from xml");
-        let map = self
-            .price_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map.values().map(|x| (**x).clone()).collect())
+        Ok(super::values(&self.cache()?.prices))
     }
 
     #[instrument(skip(self))]
     async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
-        tracing::debug!("fetching price by guid from xml");
-        let map = self
-            .price_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map.get(guid).map(|p| (**p).clone()))
+        Ok(super::get(&self.cache()?.prices, guid))
     }
 
     #[instrument(skip(self))]
     async fn commodity(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching prices by commodity_guid from xml");
-        let map = self
-            .commodity_prices_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map
-            .get(guid)
-            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect()))
+        Ok(super::group(&self.cache()?.commodity_prices, guid))
     }
 
     #[instrument(skip(self))]
     async fn currency(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching prices by currency_guid from xml");
-        let map = self
-            .currency_prices_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map
-            .get(guid)
-            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect()))
+        Ok(super::group(&self.cache()?.currency_prices, guid))
     }
 
     #[instrument(skip(self))]
     async fn commodity_or_currency(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching prices by commodity or currency guid from xml");
-        let map = self
-            .commodity_prices_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        let mut prices_commodity: Vec<Price> = map
-            .get(guid)
-            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect());
-
-        let map = self
-            .currency_prices_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        let mut prices_currency: Vec<Price> = map
-            .get(guid)
-            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect());
-
-        prices_commodity.append(&mut prices_currency);
-
-        Ok(prices_commodity)
+        // One snapshot for both lookups, so they see the same file version.
+        let cache = self.cache()?;
+        let mut prices = super::group(&cache.commodity_prices, guid);
+        // Like SQL's `OR`, a price whose commodity and currency are both `guid`
+        // is returned once.
+        prices.extend(
+            super::group(&cache.currency_prices, guid)
+                .into_iter()
+                .filter(|p| p.commodity_guid != guid),
+        );
+        Ok(prices)
     }
 }
 
@@ -247,6 +169,8 @@ mod tests {
     use tokio::sync::OnceCell;
 
     use super::*;
+    #[cfg(feature = "decimal")]
+    use rust_decimal::Decimal;
 
     static Q: OnceCell<XMLQuery> = OnceCell::const_new();
     async fn setup() -> &'static XMLQuery {

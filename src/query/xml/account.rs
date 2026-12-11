@@ -1,7 +1,6 @@
 // ref: https://wiki.gnucash.org/wiki/GnuCash_XML_format
 
 use roxmltree::Node;
-use std::sync::Arc;
 use tracing::instrument;
 
 use super::XMLQuery;
@@ -22,52 +21,6 @@ pub struct Account {
     pub(crate) description: Option<String>,
     pub(crate) hidden: bool,
     pub(crate) placeholder: bool,
-}
-
-impl XMLQuery {
-    fn accounts_map(&self) -> Result<super::AccountMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.accounts))
-    }
-
-    fn commodity_accounts_map(&self) -> Result<super::AccountsMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.commodity_accounts))
-    }
-
-    fn same_parent_accounts_map(&self) -> Result<super::AccountsMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.same_parent_accounts))
-    }
-
-    fn name_accounts_map(&self) -> Result<super::AccountsMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.name_accounts))
-    }
 }
 
 impl TryFrom<Node<'_, '_>> for Account {
@@ -182,66 +135,27 @@ impl AccountQ for XMLQuery {
 
     #[instrument(skip(self))]
     async fn all(&self) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching all accounts from xml");
-        let map = self
-            .accounts_map()
-            .inspect_err(|e| tracing::error!("failed to get account map: {e}"))?;
-
-        let result: Vec<_> = map.values().map(|x| (**x).clone()).collect();
-        tracing::debug!(count = result.len(), "accounts fetched from xml");
-        Ok(result)
+        Ok(super::values(&self.cache()?.accounts))
     }
 
     #[instrument(skip(self))]
     async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
-        tracing::debug!("fetching account by guid from xml");
-        let map = self
-            .accounts_map()
-            .inspect_err(|e| tracing::error!("failed to get account map: {e}"))?;
-
-        Ok(map.get(guid).map(|x| (**x).clone()))
+        Ok(super::get(&self.cache()?.accounts, guid))
     }
 
     #[instrument(skip(self))]
     async fn commodity(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching accounts by commodity_guid from xml");
-        let map = self
-            .commodity_accounts_map()
-            .inspect_err(|e| tracing::error!("failed to get commodity accounts map: {e}"))?;
-
-        let result: Vec<_> = map
-            .get(guid)
-            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect());
-        tracing::debug!(count = result.len(), "accounts found by commodity_guid");
-        Ok(result)
+        Ok(super::group(&self.cache()?.commodity_accounts, guid))
     }
 
     #[instrument(skip(self))]
     async fn parent(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching accounts by parent_guid from xml");
-        let map = self
-            .same_parent_accounts_map()
-            .inspect_err(|e| tracing::error!("failed to get parent accounts map: {e}"))?;
-
-        let result: Vec<_> = map
-            .get(guid)
-            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect());
-        tracing::debug!(count = result.len(), "accounts found by parent_guid");
-        Ok(result)
+        Ok(super::group(&self.cache()?.same_parent_accounts, guid))
     }
 
     #[instrument(skip(self))]
     async fn name(&self, name: &str) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching accounts by name from xml");
-        let map = self
-            .name_accounts_map()
-            .inspect_err(|e| tracing::error!("failed to get name accounts map: {e}"))?;
-
-        let result: Vec<_> = map
-            .get(name)
-            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect());
-        tracing::debug!(count = result.len(), "accounts found by name");
-        Ok(result)
+        Ok(super::group(&self.cache()?.name_accounts, name))
     }
 
     #[instrument(skip(self))]
