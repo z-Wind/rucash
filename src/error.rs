@@ -11,6 +11,8 @@ pub enum Error {
     NoExchangeGraph,
     #[error("No exchange rate from {from} to {to}")]
     NoExchangeRate { from: String, to: String },
+    #[error("Account {guid} has no commodity; choose the target commodity with `balance_in`")]
+    AccountWithoutCommodity { guid: String },
     #[error("Invalid reconcile state: {0:?}")]
     InvalidReconcileState(String),
     #[error("Internal system error: {0}")]
