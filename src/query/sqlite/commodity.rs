@@ -87,22 +87,19 @@ impl CommodityQ for SQLiteQuery {
 
     #[instrument(skip(self))]
     async fn all(&self) -> Result<Vec<Self::Item>, Error> {
-        self.select(SEL.to_string(), None).await
+        self.fetch_all(SEL.to_string(), &[]).await
     }
 
     #[instrument(skip(self))]
     async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
-        self.select_one(format!("{SEL}\nWHERE guid = ?1"), guid.to_string())
+        self.fetch_optional(format!("{SEL}\nWHERE guid = ?1"), &[guid])
             .await
     }
 
     #[instrument(skip(self))]
     async fn namespace(&self, namespace: &str) -> Result<Vec<Self::Item>, Error> {
-        self.select(
-            format!("{SEL}\nWHERE namespace = ?1"),
-            Some(namespace.to_string()),
-        )
-        .await
+        self.fetch_all(format!("{SEL}\nWHERE namespace = ?1"), &[namespace])
+            .await
     }
 }
 

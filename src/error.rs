@@ -7,8 +7,6 @@ pub enum Error {
     GuidNotFound { model: String, guid: String },
     #[error("Multiple {model} found for name: {name}")]
     NameMultipleFound { model: String, name: String },
-    #[error("Exchange graph not available")]
-    NoExchangeGraph,
     #[error("No exchange rate from {from} to {to}")]
     NoExchangeRate { from: String, to: String },
     #[error("Account {guid} has no commodity; choose the target commodity with `balance_in`")]

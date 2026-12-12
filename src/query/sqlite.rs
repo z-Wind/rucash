@@ -5,7 +5,7 @@ pub(crate) mod split;
 pub(crate) mod transaction;
 
 use r2d2::ManageConnection;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
+use rusqlite::{Connection, OpenFlags, Row};
 use tokio::task::spawn_blocking;
 use tracing::instrument;
 
@@ -45,19 +45,19 @@ impl SQLiteQuery {
 impl Query for SQLiteQuery {}
 
 impl SQLiteQuery {
-    /// Runs `sql` on a pooled connection (off the async runtime) and maps every
-    /// row; `param`, if any, is bound to every `?1` in `sql`.
-    async fn select<T>(&self, sql: String, param: Option<String>) -> Result<Vec<T>, Error>
+    /// Runs `sql` on a pooled connection (off the async runtime), binding
+    /// `binds` to `?1`, `?2`, ..., and maps every row.
+    async fn fetch_all<T>(&self, sql: String, binds: &[&str]) -> Result<Vec<T>, Error>
     where
         T: for<'r> TryFrom<&'r Row<'r>, Error = rusqlite::Error> + Send + 'static,
     {
         let pool = self.pool.clone();
+        let binds: Vec<String> = binds.iter().map(|b| (*b).to_string()).collect();
         spawn_blocking(move || {
             let conn = pool.get()?;
             let mut stmt = conn.prepare_cached(&sql)?;
-            let rows = stmt.query_map(rusqlite::params_from_iter(param.iter()), |row| {
-                T::try_from(row)
-            })?;
+            let rows =
+                stmt.query_map(rusqlite::params_from_iter(&binds), |row| T::try_from(row))?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })
         .await
@@ -65,20 +65,12 @@ impl SQLiteQuery {
         .inspect_err(|e: &Error| tracing::error!("sqlite query failed: {e}"))
     }
 
-    /// Like [`Self::select`] for a query that matches at most one row.
-    async fn select_one<T>(&self, sql: String, param: String) -> Result<Option<T>, Error>
+    /// Like [`Self::fetch_all`], for a query that matches at most one row.
+    async fn fetch_optional<T>(&self, sql: String, binds: &[&str]) -> Result<Option<T>, Error>
     where
         T: for<'r> TryFrom<&'r Row<'r>, Error = rusqlite::Error> + Send + 'static,
     {
-        let pool = self.pool.clone();
-        spawn_blocking(move || {
-            let conn = pool.get()?;
-            let mut stmt = conn.prepare_cached(&sql)?;
-            Ok(stmt.query_row([param], |row| T::try_from(row)).optional()?)
-        })
-        .await
-        .map_err(|e| Error::Internal(format!("spawn_blocking join error: {e}")))?
-        .inspect_err(|e: &Error| tracing::error!("sqlite query failed: {e}"))
+        Ok(self.fetch_all(sql, binds).await?.into_iter().next())
     }
 }
 
