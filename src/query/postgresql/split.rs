@@ -2,7 +2,6 @@
 // ref: https://wiki.gnucash.org/wiki/SQL
 
 use chrono::{DateTime, NaiveDateTime};
-use sqlx::AssertSqlSafe;
 use std::num::NonZeroI64;
 use tracing::instrument;
 
@@ -92,44 +91,28 @@ impl SplitQ for PostgreSQLQuery {
     #[instrument(skip(self))]
     async fn all(&self) -> Result<Vec<Self::Item>, Error> {
         tracing::debug!("fetching all splits from postgresql");
-        sqlx::query_as(SEL)
-            .fetch_all(&self.pool)
-            .await
-            .inspect_err(|e| tracing::error!("failed to execute query: {e}"))
-            .map_err(std::convert::Into::into)
+        self.fetch_all(SEL.to_string(), &[]).await
     }
 
     #[instrument(skip(self))]
     async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
         tracing::debug!("fetching split by guid from postgresql");
-        sqlx::query_as(AssertSqlSafe(format!("{SEL}\nWHERE guid = $1")))
-            .bind(guid)
-            .fetch_optional(&self.pool)
+        self.fetch_optional(format!("{SEL}\nWHERE guid = $1"), &[guid])
             .await
-            .inspect_err(|e| tracing::error!("failed to execute query: {e}"))
-            .map_err(std::convert::Into::into)
     }
 
     #[instrument(skip(self))]
     async fn account(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
         tracing::debug!("fetching splits by account_guid from postgresql");
-        sqlx::query_as(AssertSqlSafe(format!("{SEL}\nWHERE account_guid = $1")))
-            .bind(guid)
-            .fetch_all(&self.pool)
+        self.fetch_all(format!("{SEL}\nWHERE account_guid = $1"), &[guid])
             .await
-            .inspect_err(|e| tracing::error!("failed to execute query: {e}"))
-            .map_err(std::convert::Into::into)
     }
 
     #[instrument(skip(self))]
     async fn transaction(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
         tracing::debug!("fetching splits by tx_guid from postgresql");
-        sqlx::query_as(AssertSqlSafe(format!("{SEL}\nWHERE tx_guid = $1")))
-            .bind(guid)
-            .fetch_all(&self.pool)
+        self.fetch_all(format!("{SEL}\nWHERE tx_guid = $1"), &[guid])
             .await
-            .inspect_err(|e| tracing::error!("failed to execute query: {e}"))
-            .map_err(std::convert::Into::into)
     }
 }
 

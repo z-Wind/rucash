@@ -2,7 +2,6 @@
 // ref: https://wiki.gnucash.org/wiki/SQL
 
 use chrono::NaiveDateTime;
-use sqlx::AssertSqlSafe;
 use std::num::NonZeroI64;
 use tracing::instrument;
 
@@ -67,54 +66,34 @@ impl PriceQ for MySQLQuery {
     #[instrument(skip(self))]
     async fn all(&self) -> Result<Vec<Self::Item>, Error> {
         tracing::debug!("fetching all prices from mysql");
-        sqlx::query_as(SEL)
-            .fetch_all(&self.pool)
-            .await
-            .inspect_err(|e| tracing::error!("failed to execute query: {e}"))
-            .map_err(std::convert::Into::into)
+        self.fetch_all(SEL.to_string(), &[]).await
     }
     #[instrument(skip(self))]
     async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
         tracing::debug!("fetching price by guid from mysql");
-        sqlx::query_as(AssertSqlSafe(format!("{SEL}\nWHERE guid = ?")))
-            .bind(guid)
-            .fetch_optional(&self.pool)
+        self.fetch_optional(format!("{SEL}\nWHERE guid = ?"), &[guid])
             .await
-            .inspect_err(|e| tracing::error!("failed to execute query: {e}"))
-            .map_err(std::convert::Into::into)
     }
     #[instrument(skip(self))]
     async fn commodity(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
         tracing::debug!("fetching prices by commodity_guid from mysql");
-        sqlx::query_as(AssertSqlSafe(format!("{SEL}\nWHERE commodity_guid = ?")))
-            .bind(guid)
-            .fetch_all(&self.pool)
+        self.fetch_all(format!("{SEL}\nWHERE commodity_guid = ?"), &[guid])
             .await
-            .inspect_err(|e| tracing::error!("failed to execute query: {e}"))
-            .map_err(std::convert::Into::into)
     }
     #[instrument(skip(self))]
     async fn currency(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
         tracing::debug!("fetching prices by currency_guid from mysql");
-        sqlx::query_as(AssertSqlSafe(format!("{SEL}\nWHERE currency_guid = ?")))
-            .bind(guid)
-            .fetch_all(&self.pool)
+        self.fetch_all(format!("{SEL}\nWHERE currency_guid = ?"), &[guid])
             .await
-            .inspect_err(|e| tracing::error!("failed to execute query: {e}"))
-            .map_err(std::convert::Into::into)
     }
     #[instrument(skip(self))]
     async fn commodity_or_currency(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
         tracing::debug!("fetching prices by commodity or currency guid from mysql");
-        sqlx::query_as(AssertSqlSafe(format!(
-            "{SEL}\nWHERE commodity_guid = ? OR currency_guid = ?"
-        )))
-        .bind(guid)
-        .bind(guid)
-        .fetch_all(&self.pool)
+        self.fetch_all(
+            format!("{SEL}\nWHERE commodity_guid = ? OR currency_guid = ?"),
+            &[guid, guid],
+        )
         .await
-        .inspect_err(|e| tracing::error!("failed to execute query: {e}"))
-        .map_err(std::convert::Into::into)
     }
 }
 

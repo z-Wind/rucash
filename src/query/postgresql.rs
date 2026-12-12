@@ -85,6 +85,40 @@ impl PostgreSQLQuery {
 
 impl Query for PostgreSQLQuery {}
 
+impl PostgreSQLQuery {
+    /// Runs `sql`, binding `binds` in order, and maps every row.
+    async fn fetch_all<T>(&self, sql: String, binds: &[&str]) -> Result<Vec<T>, Error>
+    where
+        T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+    {
+        let mut query = sqlx::query_as(sqlx::AssertSqlSafe(sql));
+        for bind in binds {
+            query = query.bind(*bind);
+        }
+        query
+            .fetch_all(&self.pool)
+            .await
+            .inspect_err(|e| tracing::error!("failed to execute query: {e}"))
+            .map_err(Into::into)
+    }
+
+    /// Like [`Self::fetch_all`] for a query that matches at most one row.
+    async fn fetch_optional<T>(&self, sql: String, binds: &[&str]) -> Result<Option<T>, Error>
+    where
+        T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+    {
+        let mut query = sqlx::query_as(sqlx::AssertSqlSafe(sql));
+        for bind in binds {
+            query = query.bind(*bind);
+        }
+        query
+            .fetch_optional(&self.pool)
+            .await
+            .inspect_err(|e| tracing::error!("failed to execute query: {e}"))
+            .map_err(Into::into)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use test_log::test;

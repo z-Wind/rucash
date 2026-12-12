@@ -2,7 +2,6 @@
 // ref: https://wiki.gnucash.org/wiki/SQL
 
 use chrono::NaiveDateTime;
-use sqlx::AssertSqlSafe;
 use tracing::instrument;
 
 use crate::error::Error;
@@ -57,33 +56,21 @@ impl TransactionQ for MySQLQuery {
     #[instrument(skip(self))]
     async fn all(&self) -> Result<Vec<Self::Item>, Error> {
         tracing::debug!("fetching all transactions from mysql");
-        sqlx::query_as(SEL)
-            .fetch_all(&self.pool)
-            .await
-            .inspect_err(|e| tracing::error!("failed to execute query: {e}"))
-            .map_err(std::convert::Into::into)
+        self.fetch_all(SEL.to_string(), &[]).await
     }
 
     #[instrument(skip(self))]
     async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
         tracing::debug!("fetching transaction by guid from mysql");
-        sqlx::query_as(AssertSqlSafe(format!("{SEL}\nWHERE guid = ?")))
-            .bind(guid)
-            .fetch_optional(&self.pool)
+        self.fetch_optional(format!("{SEL}\nWHERE guid = ?"), &[guid])
             .await
-            .inspect_err(|e| tracing::error!("failed to execute query: {e}"))
-            .map_err(std::convert::Into::into)
     }
 
     #[instrument(skip(self))]
     async fn currency(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
         tracing::debug!("fetching transactions by currency_guid from mysql");
-        sqlx::query_as(AssertSqlSafe(format!("{SEL}\nWHERE currency_guid = ?")))
-            .bind(guid)
-            .fetch_all(&self.pool)
+        self.fetch_all(format!("{SEL}\nWHERE currency_guid = ?"), &[guid])
             .await
-            .inspect_err(|e| tracing::error!("failed to execute query: {e}"))
-            .map_err(std::convert::Into::into)
     }
 }
 

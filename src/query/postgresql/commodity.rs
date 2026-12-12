@@ -1,7 +1,6 @@
 // ref: https://piecash.readthedocs.io/en/master/object_model.html
 // ref: https://wiki.gnucash.org/wiki/SQL
 
-use sqlx::AssertSqlSafe;
 use tracing::instrument;
 
 use crate::error::Error;
@@ -71,33 +70,21 @@ impl CommodityQ for PostgreSQLQuery {
     #[instrument(skip(self))]
     async fn all(&self) -> Result<Vec<Self::Item>, Error> {
         tracing::debug!("fetching all commodities from postgresql");
-        sqlx::query_as(SEL)
-            .fetch_all(&self.pool)
-            .await
-            .inspect_err(|e| tracing::error!("failed to execute query: {e}"))
-            .map_err(std::convert::Into::into)
+        self.fetch_all(SEL.to_string(), &[]).await
     }
 
     #[instrument(skip(self))]
     async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
         tracing::debug!("fetching commoditiy by guid from postgresql");
-        sqlx::query_as(AssertSqlSafe(format!("{SEL}\nWHERE guid = $1")))
-            .bind(guid)
-            .fetch_optional(&self.pool)
+        self.fetch_optional(format!("{SEL}\nWHERE guid = $1"), &[guid])
             .await
-            .inspect_err(|e| tracing::error!("failed to execute query: {e}"))
-            .map_err(std::convert::Into::into)
     }
 
     #[instrument(skip(self))]
     async fn namespace(&self, namespace: &str) -> Result<Vec<Self::Item>, Error> {
         tracing::debug!("fetching commodities by namespace from postgresql");
-        sqlx::query_as(AssertSqlSafe(format!("{SEL}\nWHERE namespace = $1")))
-            .bind(namespace)
-            .fetch_all(&self.pool)
+        self.fetch_all(format!("{SEL}\nWHERE namespace = $1"), &[namespace])
             .await
-            .inspect_err(|e| tracing::error!("failed to execute query: {e}"))
-            .map_err(std::convert::Into::into)
     }
 }
 
