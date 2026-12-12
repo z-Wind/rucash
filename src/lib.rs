@@ -28,6 +28,8 @@ mod book;
 mod error;
 mod exchange;
 mod query;
+#[cfg(test)]
+mod test_support;
 
 pub mod model;
 

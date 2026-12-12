@@ -133,515 +133,86 @@ where
 
 #[cfg(test)]
 mod tests {
-    #[cfg(not(feature = "decimal"))]
-    use float_cmp::assert_approx_eq;
-    #[cfg(feature = "decimal")]
-    use rust_decimal::Decimal;
-    use tokio::sync::OnceCell;
-
     use super::*;
+    use crate::test_support::{Fixture, assert_num, backend_tests};
 
-    #[cfg(feature = "sqlite")]
-    mod sqlite {
-        use pretty_assertions::assert_eq;
-        use test_log::test;
-
-        use crate::SQLiteQuery;
-
-        use super::*;
-
-        static Q: OnceCell<Book<SQLiteQuery>> = OnceCell::const_new();
-        async fn setup() -> &'static Book<SQLiteQuery> {
-            Q.get_or_init(|| async {
-                let uri: &str = &format!(
-                    "{}/tests/db/sqlite/complex_sample.gnucash",
-                    env!("CARGO_MANIFEST_DIR")
-                );
-
-                tracing::info!("work_dir: {:?}", std::env::current_dir());
-                let query = SQLiteQuery::new(uri).unwrap();
-                Book::new(query).await.unwrap()
-            })
-            .await
-        }
-
-        #[test(tokio::test)]
-        async fn test_new() {
-            let uri: &str = &format!(
-                "{}/tests/db/sqlite/complex_sample.gnucash",
-                env!("CARGO_MANIFEST_DIR")
-            );
-            let query = SQLiteQuery::new(uri).unwrap();
-            Book::new(query).await.unwrap();
-        }
-
-        #[test(tokio::test)]
-        async fn test_new_fail() {
-            let res = SQLiteQuery::new("tests/sample/no.gnucash");
-
-            assert!(
-                matches!(res, Err(crate::Error::R2d2(_))),
-                "Expected R2d2 error when file is missing, but got: {res:?}"
-            );
-        }
-
-        #[test(tokio::test)]
-        async fn test_accounts() {
-            let book = setup().await;
-            let accounts = book.accounts().await.unwrap();
-            assert_eq!(accounts.len(), 21);
-        }
-
-        #[test(tokio::test)]
-        async fn test_accounts_contains_name() {
-            let book = setup().await;
-            let accounts = book.accounts_contains_name_ignore_case("aS").await.unwrap();
-            assert_eq!(accounts.len(), 3);
-        }
-
-        #[test(tokio::test)]
-        async fn test_account_contains_name() {
-            let book = setup().await;
-            let account = book
-                .account_contains_name_ignore_case("NAS")
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(account.name, "NASDAQ");
-        }
-
-        #[test(tokio::test)]
-        async fn test_splits() {
-            let book = setup().await;
-            let splits = book.splits().await.unwrap();
-            assert_eq!(splits.len(), 25);
-        }
-
-        #[test(tokio::test)]
-        async fn test_transactions() {
-            let book = setup().await;
-            let transactions = book.transactions().await.unwrap();
-            assert_eq!(transactions.len(), 11);
-        }
-
-        #[test(tokio::test)]
-        async fn test_prices() {
-            let book = setup().await;
-            let prices = book.prices().await.unwrap();
-            assert_eq!(prices.len(), 5);
-        }
-
-        #[test(tokio::test)]
-        async fn test_commodities() {
-            let book = setup().await;
-            let commodities = book.commodities().await.unwrap();
-            assert_eq!(commodities.len(), 5);
-        }
-
-        #[test(tokio::test)]
-        async fn test_currencies() {
-            let book = setup().await;
-            let currencies = book.currencies().await.unwrap();
-            assert_eq!(currencies.len(), 4);
-        }
-
-        #[test(tokio::test)]
-        async fn test_exchange() {
-            let book = setup().await;
-            let commodity = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|x| x.guid == "d821d6776fde9f7c2d01b67876406fd3")
-                .unwrap();
-            let currency = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|x| x.guid == "5f586908098232e67edb1371408bfaa8")
-                .unwrap();
-
-            let rate = book.exchange(&commodity, &currency).await.unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, rate, 1.5);
-            #[cfg(feature = "decimal")]
-            assert_eq!(rate, Decimal::new(15, 1));
-        }
+    async fn book<Q: Query>(query: Q) -> Book<Q> {
+        Book::new(query).await.unwrap()
     }
 
-    #[cfg(feature = "mysql")]
-    mod mysql {
-        use pretty_assertions::assert_eq;
-        use test_log::test;
-
-        use crate::MySQLQuery;
-
-        use super::*;
-
-        static Q: OnceCell<Book<MySQLQuery>> = OnceCell::const_new();
-        async fn setup() -> &'static Book<MySQLQuery> {
-            Q.get_or_init(|| async {
-                let uri: &str = "mysql://user:secret@localhost/complex_sample.gnucash";
-                let query = MySQLQuery::new(uri)
-                    .await
-                    .unwrap_or_else(|e| panic!("{e} uri:{uri:?}"));
-                Book::new(query).await.unwrap()
-            })
+    async fn find_commodity<Q: Query>(book: &Book<Q>, guid: &str) -> Commodity<Q> {
+        book.commodities()
             .await
-        }
-
-        #[test(tokio::test)]
-        async fn test_new() {
-            let uri: &str = "mysql://user:secret@localhost/complex_sample.gnucash";
-            let query = MySQLQuery::new(uri).await.unwrap();
-            Book::new(query).await.unwrap();
-        }
-
-        #[test(tokio::test)]
-        async fn test_new_fail() {
-            assert!(matches!(
-                MySQLQuery::new("mysql://tests/sample/no.gnucash").await,
-                Err(crate::Error::Sql(_))
-            ));
-        }
-
-        #[test(tokio::test)]
-        async fn test_accounts() {
-            let book = setup().await;
-            let accounts = book.accounts().await.unwrap();
-            assert_eq!(accounts.len(), 21);
-        }
-
-        #[test(tokio::test)]
-        async fn test_accounts_contains_name() {
-            let book = setup().await;
-            let accounts = book.accounts_contains_name_ignore_case("aS").await.unwrap();
-            assert_eq!(accounts.len(), 3);
-        }
-
-        #[test(tokio::test)]
-        async fn test_account_contains_name() {
-            let book = setup().await;
-            let account = book
-                .account_contains_name_ignore_case("NAS")
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(account.name, "NASDAQ");
-        }
-
-        #[test(tokio::test)]
-        async fn test_splits() {
-            let book = setup().await;
-            let splits = book.splits().await.unwrap();
-            assert_eq!(splits.len(), 25);
-        }
-
-        #[test(tokio::test)]
-        async fn test_transactions() {
-            let book = setup().await;
-            let transactions = book.transactions().await.unwrap();
-            assert_eq!(transactions.len(), 11);
-        }
-
-        #[test(tokio::test)]
-        async fn test_prices() {
-            let book = setup().await;
-            let prices = book.prices().await.unwrap();
-            assert_eq!(prices.len(), 5);
-        }
-
-        #[test(tokio::test)]
-        async fn test_commodities() {
-            let book = setup().await;
-            let commodities = book.commodities().await.unwrap();
-            assert_eq!(commodities.len(), 5);
-        }
-
-        #[test(tokio::test)]
-        async fn test_currencies() {
-            let book = setup().await;
-            let currencies = book.currencies().await.unwrap();
-            assert_eq!(currencies.len(), 4);
-        }
-
-        #[test(tokio::test)]
-        async fn test_exchange() {
-            let book = setup().await;
-            let commodity = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|x| x.guid == "d821d6776fde9f7c2d01b67876406fd3")
-                .unwrap();
-            let currency = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|x| x.guid == "5f586908098232e67edb1371408bfaa8")
-                .unwrap();
-
-            let rate = book.exchange(&commodity, &currency).await.unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, rate, 1.5);
-            #[cfg(feature = "decimal")]
-            assert_eq!(rate, Decimal::new(15, 1));
-        }
+            .unwrap()
+            .into_iter()
+            .find(|c| c.guid == guid)
+            .unwrap()
     }
 
-    #[cfg(feature = "postgresql")]
-    mod postgresql {
-        use pretty_assertions::assert_eq;
-        use test_log::test;
-
-        use crate::PostgreSQLQuery;
-
-        use super::*;
-
-        static Q: OnceCell<Book<PostgreSQLQuery>> = OnceCell::const_new();
-        async fn setup() -> &'static Book<PostgreSQLQuery> {
-            Q.get_or_init(|| async {
-                let uri = "postgresql://user:secret@localhost:5432/complex_sample.gnucash";
-                let query = PostgreSQLQuery::new(uri)
-                    .await
-                    .unwrap_or_else(|e| panic!("{e} uri:{uri:?}"));
-                Book::new(query).await.unwrap()
-            })
-            .await
-        }
-
-        #[test(tokio::test)]
-        async fn test_new() {
-            let uri = "postgresql://user:secret@localhost:5432/complex_sample.gnucash";
-            let query = PostgreSQLQuery::new(uri).await.unwrap();
-            Book::new(query).await.unwrap();
-        }
-
-        #[test(tokio::test)]
-        async fn test_new_fail() {
-            assert!(matches!(
-                PostgreSQLQuery::new("postgresql://tests/sample/no.gnucash").await,
-                Err(crate::Error::Sql(_))
-            ));
-        }
-
-        #[test(tokio::test)]
-        async fn test_accounts() {
-            let book = setup().await;
-            let accounts = book.accounts().await.unwrap();
-            assert_eq!(accounts.len(), 21);
-        }
-
-        #[test(tokio::test)]
-        async fn test_accounts_contains_name() {
-            let book = setup().await;
-            let accounts = book.accounts_contains_name_ignore_case("aS").await.unwrap();
-            assert_eq!(accounts.len(), 3);
-        }
-
-        #[test(tokio::test)]
-        async fn test_account_contains_name() {
-            let book = setup().await;
-            let account = book
-                .account_contains_name_ignore_case("NAS")
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(account.name, "NASDAQ");
-        }
-
-        #[test(tokio::test)]
-        async fn test_splits() {
-            let book = setup().await;
-            let splits = book.splits().await.unwrap();
-            assert_eq!(splits.len(), 25);
-        }
-
-        #[test(tokio::test)]
-        async fn test_transactions() {
-            let book = setup().await;
-            let transactions = book.transactions().await.unwrap();
-            assert_eq!(transactions.len(), 11);
-        }
-
-        #[test(tokio::test)]
-        async fn test_prices() {
-            let book = setup().await;
-            let prices = book.prices().await.unwrap();
-            assert_eq!(prices.len(), 5);
-        }
-
-        #[test(tokio::test)]
-        async fn test_commodities() {
-            let book = setup().await;
-            let commodities = book.commodities().await.unwrap();
-            assert_eq!(commodities.len(), 5);
-        }
-
-        #[test(tokio::test)]
-        async fn test_currencies() {
-            let book = setup().await;
-            let currencies = book.currencies().await.unwrap();
-            assert_eq!(currencies.len(), 4);
-        }
-
-        #[test(tokio::test)]
-        async fn test_exchange() {
-            let book = setup().await;
-            let commodity = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|x| x.guid == "d821d6776fde9f7c2d01b67876406fd3")
-                .unwrap();
-            let currency = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|x| x.guid == "5f586908098232e67edb1371408bfaa8")
-                .unwrap();
-
-            let rate = book.exchange(&commodity, &currency).await.unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, rate, 1.5);
-            #[cfg(feature = "decimal")]
-            assert_eq!(rate, Decimal::new(15, 1));
-        }
+    async fn lists<Q: Query>(q: Q, f: &Fixture) {
+        let book = book(q).await;
+        assert_eq!(book.accounts().await.unwrap().len(), f.accounts);
+        let found = book.accounts_contains_name_ignore_case("aS").await.unwrap();
+        assert_eq!(found.len(), 3);
+        assert_eq!(book.splits().await.unwrap().len(), 25);
+        assert_eq!(book.transactions().await.unwrap().len(), 11);
+        assert_eq!(book.prices().await.unwrap().len(), 5);
+        assert_eq!(book.commodities().await.unwrap().len(), f.commodities);
+        assert_eq!(book.currencies().await.unwrap().len(), 4);
     }
 
-    #[cfg(feature = "xml")]
-    mod xml {
-        use pretty_assertions::assert_eq;
-        use test_log::test;
+    async fn account_contains_name<Q: Query>(q: Q, _: &Fixture) {
+        let book = book(q).await;
+        let nasdaq = book.account_contains_name_ignore_case("NAS").await.unwrap();
+        assert_eq!(nasdaq.unwrap().name, "NASDAQ");
 
-        use crate::XMLQuery;
+        let none = book.account_contains_name_ignore_case("no such account");
+        assert!(none.await.unwrap().is_none());
 
-        use super::*;
+        let many = book.account_contains_name_ignore_case("aS").await;
+        assert!(matches!(many, Err(Error::NameMultipleFound { .. })));
+    }
 
-        static Q: OnceCell<Book<XMLQuery>> = OnceCell::const_new();
-        async fn setup() -> &'static Book<XMLQuery> {
-            Q.get_or_init(|| async {
-                let path: &str = &format!(
-                    "{}/tests/db/xml/complex_sample.gnucash",
-                    env!("CARGO_MANIFEST_DIR")
-                );
+    async fn exchange<Q: Query>(q: Q, f: &Fixture) {
+        let book = book(q).await;
+        let adf = find_commodity(&book, f.adf).await;
+        let aed = find_commodity(&book, f.aed).await;
+        assert_num(book.exchange(&adf, &aed).await.unwrap(), "1.5");
 
-                tracing::info!("work_dir: {:?}", std::env::current_dir());
-                let query = XMLQuery::new(path).unwrap();
-                Book::new(query).await.unwrap()
-            })
-            .await
+        book.update_exchange_graph().await.unwrap();
+        assert_num(book.exchange(&adf, &aed).await.unwrap(), "1.5");
+    }
+
+    backend_tests!(lists, account_contains_name, exchange);
+
+    /// Opening a missing book fails with the backend's own error.
+    mod open_missing {
+        #[cfg(feature = "sqlite")]
+        #[test]
+        fn sqlite() {
+            let res = crate::SQLiteQuery::new("tests/sample/no.gnucash");
+            assert!(matches!(res, Err(crate::Error::R2d2(_))), "{res:?}");
         }
 
-        #[test(tokio::test)]
-        async fn test_new() {
-            let path: &str = &format!(
-                "{}/tests/db/xml/complex_sample.gnucash",
-                env!("CARGO_MANIFEST_DIR")
-            );
-            let query = XMLQuery::new(path).unwrap();
-            Book::new(query).await.unwrap();
+        #[cfg(feature = "mysql")]
+        #[tokio::test]
+        async fn mysql() {
+            let res = crate::MySQLQuery::new("mysql://tests/sample/no.gnucash").await;
+            assert!(matches!(res, Err(crate::Error::Sql(_))));
         }
 
-        #[test(tokio::test)]
-        async fn test_new_fail() {
-            assert!(matches!(
-                XMLQuery::new("tests/sample/no.gnucash"),
-                Err(crate::Error::IO(_))
-            ));
+        #[cfg(feature = "postgresql")]
+        #[tokio::test]
+        async fn postgresql() {
+            let res = crate::PostgreSQLQuery::new("postgresql://tests/sample/no.gnucash").await;
+            assert!(matches!(res, Err(crate::Error::Sql(_))));
         }
 
-        #[test(tokio::test)]
-        async fn test_accounts() {
-            let book = setup().await;
-            let accounts = book.accounts().await.unwrap();
-            // Missing a Template Root
-            assert_eq!(accounts.len(), 20);
-        }
-
-        #[test(tokio::test)]
-        async fn test_accounts_contains_name() {
-            let book = setup().await;
-            let accounts = book.accounts_contains_name_ignore_case("aS").await.unwrap();
-            assert_eq!(accounts.len(), 3);
-        }
-
-        #[test(tokio::test)]
-        async fn test_account_contains_name() {
-            let book = setup().await;
-            let account = book
-                .account_contains_name_ignore_case("NAS")
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(account.name, "NASDAQ");
-        }
-
-        #[test(tokio::test)]
-        async fn test_splits() {
-            let book = setup().await;
-            let splits = book.splits().await.unwrap();
-            assert_eq!(splits.len(), 25);
-        }
-
-        #[test(tokio::test)]
-        async fn test_transactions() {
-            let book = setup().await;
-            let transactions = book.transactions().await.unwrap();
-            assert_eq!(transactions.len(), 11);
-        }
-
-        #[test(tokio::test)]
-        async fn test_prices() {
-            let book = setup().await;
-            let prices = book.prices().await.unwrap();
-            assert_eq!(prices.len(), 5);
-        }
-
-        #[test(tokio::test)]
-        async fn test_commodities() {
-            let book = setup().await;
-            let commodities = book.commodities().await.unwrap();
-            // Extra template
-            assert_eq!(commodities.len(), 6);
-        }
-
-        #[test(tokio::test)]
-        async fn test_currencies() {
-            let book = setup().await;
-            let currencies = book.currencies().await.unwrap();
-            assert_eq!(currencies.len(), 4);
-        }
-
-        #[test(tokio::test)]
-        async fn test_exchange() {
-            let book = setup().await;
-            let commodity = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|x| x.guid == "CURRENCY::ADF")
-                .unwrap();
-            let currency = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|x| x.guid == "CURRENCY::AED")
-                .unwrap();
-
-            let rate = book.exchange(&commodity, &currency).await.unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, rate, 1.5);
-            #[cfg(feature = "decimal")]
-            assert_eq!(rate, Decimal::new(15, 1));
+        #[cfg(feature = "xml")]
+        #[test]
+        fn xml() {
+            let res = crate::XMLQuery::new("tests/sample/no.gnucash");
+            assert!(matches!(res, Err(crate::Error::IO(_))));
         }
     }
 }

@@ -479,7 +479,7 @@ mod tests {
         ]
     }
 
-    async fn check_exchange<Q: Query>(query: Q) {
+    async fn complex_sample<Q: Query>(query: Q, _: &crate::test_support::Fixture) {
         let book = Book::new(query.clone()).await.unwrap();
         let exchange = Exchange::new(Arc::new(query)).await.unwrap();
         let commodities = book.commodities().await.unwrap();
@@ -504,94 +504,5 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "sqlite")]
-    mod sqlite {
-        use test_log::test;
-
-        use crate::SQLiteQuery;
-
-        use super::*;
-
-        #[allow(clippy::unused_async)]
-        async fn setup() -> SQLiteQuery {
-            let uri: &str = &format!(
-                "{}/tests/db/sqlite/complex_sample.gnucash",
-                env!("CARGO_MANIFEST_DIR")
-            );
-
-            tracing::info!("work_dir: {:?}", std::env::current_dir());
-            SQLiteQuery::new(uri).unwrap()
-        }
-
-        #[test(tokio::test)]
-        async fn test_exchange() {
-            check_exchange(setup().await).await;
-        }
-    }
-
-    #[cfg(feature = "mysql")]
-    mod mysql {
-        use test_log::test;
-
-        use crate::MySQLQuery;
-
-        use super::*;
-
-        async fn setup() -> MySQLQuery {
-            let uri: &str = "mysql://user:secret@localhost/complex_sample.gnucash";
-            MySQLQuery::new(uri)
-                .await
-                .unwrap_or_else(|e| panic!("{e} uri:{uri:?}"))
-        }
-
-        #[test(tokio::test)]
-        async fn test_exchange() {
-            check_exchange(setup().await).await;
-        }
-    }
-
-    #[cfg(feature = "postgresql")]
-    mod postgresql {
-        use test_log::test;
-
-        use crate::PostgreSQLQuery;
-
-        use super::*;
-
-        async fn setup() -> PostgreSQLQuery {
-            let uri = "postgresql://user:secret@localhost:5432/complex_sample.gnucash";
-            PostgreSQLQuery::new(uri)
-                .await
-                .unwrap_or_else(|e| panic!("{e} uri:{uri:?}"))
-        }
-
-        #[test(tokio::test)]
-        async fn test_exchange() {
-            check_exchange(setup().await).await;
-        }
-    }
-
-    #[cfg(feature = "xml")]
-    mod xml {
-        use test_log::test;
-
-        use crate::XMLQuery;
-
-        use super::*;
-
-        fn setup() -> XMLQuery {
-            let path: &str = &format!(
-                "{}/tests/db/xml/complex_sample.gnucash",
-                env!("CARGO_MANIFEST_DIR")
-            );
-
-            tracing::info!("work_dir: {:?}", std::env::current_dir());
-            XMLQuery::new(path).unwrap()
-        }
-
-        #[test(tokio::test)]
-        async fn test_exchange() {
-            check_exchange(setup()).await;
-        }
-    }
+    crate::test_support::backend_tests!(complex_sample);
 }
