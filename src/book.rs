@@ -23,7 +23,7 @@ where
     #[instrument(skip(query))]
     pub async fn new(query: Q) -> Result<Self, Error> {
         let query = Arc::new(query);
-        let exchange = Exchange::new(query.clone())
+        let exchange = Exchange::new(&*query)
             .await
             .inspect_err(|e| tracing::error!("failed to build exchange graph: {e}"))?;
         Ok(Self {
@@ -124,7 +124,7 @@ where
 
     #[instrument(skip(self))]
     pub async fn update_exchange_graph(&self) -> Result<(), Error> {
-        let exchange = Exchange::new(self.query.clone()).await?;
+        let exchange = Exchange::new(&*self.query).await?;
         *self.exchange_graph.lock().await = exchange;
         tracing::info!("exchange graph updated");
         Ok(())

@@ -9,14 +9,13 @@
 //! 3. multiply the rates along the chosen path, giving up (`None`) on overflow.
 
 use chrono::NaiveDateTime;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, VecDeque};
-use std::sync::Arc;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use tracing::instrument;
 
 use crate::Num;
 use crate::error::Error;
-use crate::model::{Commodity, Price};
-use crate::query::{CommodityQ, PriceQ, Query};
+use crate::model::Commodity;
+use crate::query::{CommodityQ, CommodityT, PriceQ, PriceT, Query};
 
 /// Arithmetic on rates. `f64` and `Decimal` fail differently (inf/NaN vs. panic),
 /// so every operation that can go wrong is funnelled through here.
@@ -88,40 +87,36 @@ impl Exchange {
     /// Fails with [`Error::GuidNotFound`] if a price refers to a commodity
     /// that does not exist.
     #[instrument(skip(query))]
-    pub(crate) async fn new<Q>(query: Arc<Q>) -> Result<Self, Error>
+    pub(crate) async fn new<Q>(query: &Q) -> Result<Self, Error>
     where
         Q: Query,
     {
-        let commodities: HashMap<String, String> = CommodityQ::all(&*query)
+        let commodities: HashSet<String> = CommodityQ::all(query)
             .await
             .inspect_err(|e| tracing::error!("failed to fetch commodities: {e}"))?
-            .into_iter()
-            .map(|x| {
-                let c = Commodity::from_with_query(&x, query.clone());
-                (c.guid, c.mnemonic)
-            })
+            .iter()
+            .map(|c| c.guid().to_string())
             .collect();
 
-        let prices = PriceQ::all(&*query)
+        let prices = PriceQ::all(query)
             .await
             .inspect_err(|e| tracing::error!("failed to fetch prices: {e}"))?
-            .into_iter()
-            .map(|x| {
-                let p: Price<Q> = Price::from_with_query(&x, query.clone());
-                for guid in [&p.commodity_guid, &p.currency_guid] {
-                    if !commodities.contains_key(guid) {
+            .iter()
+            .map(|p| {
+                for guid in [p.commodity_guid(), p.currency_guid()] {
+                    if !commodities.contains(guid) {
                         return Err(Error::GuidNotFound {
                             model: "Commodity".to_string(),
-                            guid: guid.clone(),
+                            guid: guid.to_string(),
                         });
                     }
                 }
                 Ok(PriceRecord {
-                    guid: p.guid,
-                    commodity_guid: p.commodity_guid,
-                    currency_guid: p.currency_guid,
-                    value: p.value,
-                    date: p.datetime,
+                    guid: p.guid().to_string(),
+                    commodity_guid: p.commodity_guid().to_string(),
+                    currency_guid: p.currency_guid().to_string(),
+                    value: p.value(),
+                    date: p.datetime(),
                 })
             })
             .collect::<Result<Vec<_>, _>>()
@@ -153,10 +148,7 @@ impl Exchange {
         };
 
         for p in prices {
-            let Some(inverse) = arith::is_valid_rate(p.value)
-                .then(|| arith::recip(p.value))
-                .flatten()
-            else {
+            let Some(inverse) = arith::recip(p.value) else {
                 tracing::warn!(
                     price = p.guid,
                     value = ?p.value,
@@ -481,7 +473,7 @@ mod tests {
 
     async fn complex_sample<Q: Query>(query: Q, _: &crate::test_support::Fixture) {
         let book = Book::new(query.clone()).await.unwrap();
-        let exchange = Exchange::new(Arc::new(query)).await.unwrap();
+        let exchange = Exchange::new(&query).await.unwrap();
         let commodities = book.commodities().await.unwrap();
         let find = |mnemonic: &str| {
             commodities
