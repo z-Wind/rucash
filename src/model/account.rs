@@ -6,7 +6,7 @@ use super::{required, wrap_all};
 use crate::Book;
 use crate::error::Error;
 use crate::model::{Commodity, Split};
-use crate::query::{AccountQ, AccountT, CommodityQ, Query, SplitQ};
+use crate::query::{AccountQ, AccountT, CommodityQ, Query, SplitQ, TransactionQ, TransactionT};
 
 #[derive(Clone, Debug)]
 pub struct Account<Q>
@@ -82,15 +82,58 @@ where
         Ok(Commodity::from_with_query(&item, self.query.clone()))
     }
 
-    /// Balance of this account and all its descendants, in this account's commodity.
+    /// Balance of this account and all its descendants.
+    ///
+    /// Expressed in this account's commodity. An account without a commodity
+    /// (the root account) totals the whole book in the book's main currency,
+    /// i.e. the currency used by most transactions.
     #[instrument(skip(self, book), fields(account_guid = %self.guid, account_name = %self.name))]
     pub async fn balance(&self, book: &Book<Q>) -> Result<crate::Num, Error> {
-        let commodity = self.commodity().await?;
-        self.balance_in(&commodity, &commodity, book).await
+        let target = if self.commodity_guid.is_empty() {
+            self.main_currency().await?
+        } else {
+            self.commodity().await?
+        };
+        self.balance_in(&target, book).await
+    }
+
+    /// Balance of this account and all its descendants, converted into `target`.
+    #[instrument(skip(self, book, target), fields(account_guid = %self.guid, target = %target.mnemonic))]
+    pub async fn balance_in(
+        &self,
+        target: &Commodity<Q>,
+        book: &Book<Q>,
+    ) -> Result<crate::Num, Error> {
+        let own = self.commodity_or(target).await?;
+        self.subtree_balance(&own, target, book).await
+    }
+
+    /// This account's commodity, or `fallback` for an account that has none.
+    async fn commodity_or(&self, fallback: &Commodity<Q>) -> Result<Commodity<Q>, Error> {
+        if self.commodity_guid.is_empty() {
+            Ok(fallback.clone())
+        } else {
+            self.commodity().await
+        }
+    }
+
+    /// The currency of most transactions (ties go to the smaller guid).
+    async fn main_currency(&self) -> Result<Commodity<Q>, Error> {
+        let mut counts = std::collections::BTreeMap::<String, usize>::new();
+        for t in TransactionQ::all(&*self.query).await? {
+            *counts.entry(t.currency_guid().to_string()).or_default() += 1;
+        }
+        let guid = counts
+            .into_iter()
+            .max_by_key(|(guid, n)| (*n, std::cmp::Reverse(guid.clone())))
+            .map(|(guid, _)| guid)
+            .unwrap_or_default();
+        let item = required("Commodity", &guid, CommodityQ::guid(&*self.query, &guid)).await?;
+        Ok(Commodity::from_with_query(&item, self.query.clone()))
     }
 
     /// Balance of this subtree converted into `target`; `own` is this account's commodity.
-    async fn balance_in(
+    async fn subtree_balance(
         &self,
         own: &Commodity<Q>,
         target: &Commodity<Q>,
@@ -99,8 +142,8 @@ where
         let mut net: crate::Num = self.splits().await?.iter().map(|s| s.quantity).sum();
 
         for child in self.children().await? {
-            let child_commodity = child.commodity().await?;
-            net += Box::pin(child.balance_in(&child_commodity, own, book)).await?;
+            let child_commodity = child.commodity_or(own).await?;
+            net += Box::pin(child.subtree_balance(&child_commodity, own, book)).await?;
         }
 
         if own.guid == target.guid {
@@ -178,11 +221,31 @@ mod tests {
 
         let asset = named(&book, "Asset").await;
         let eur = asset.commodity().await.unwrap();
-        let balance = asset.balance_in(&eur, &eur, &book).await.unwrap();
+        let balance = asset.balance_in(&eur, &book).await.unwrap();
         assert_num(balance, "24695.3");
 
         let current = named(&book, "Current").await;
         assert_num(current.balance(&book).await.unwrap(), "4590");
+
+        // The root has no commodity: it totals the whole book in the main
+        // currency, so it equals the sum of its children's balances.
+        let root = named(&book, "Root Account").await;
+        let eur = asset.commodity().await.unwrap();
+        let mut total = book.accounts().await.unwrap();
+        total.retain(|a| a.parent_guid == root.guid);
+        let mut sum = None;
+        for a in &total {
+            let b = a.balance_in(&eur, &book).await.unwrap();
+            sum = Some(sum.map_or(b, |s| s + b));
+        }
+        let diff = root.balance(&book).await.unwrap() - sum.unwrap();
+        #[cfg(not(feature = "decimal"))]
+        assert!(
+            diff.abs() < 1e-6,
+            "root differs from its children by {diff}"
+        );
+        #[cfg(feature = "decimal")]
+        assert_eq!(diff, crate::Num::ZERO);
     }
 
     backend_tests!(from_with_query, relations, balance);
