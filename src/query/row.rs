@@ -1,0 +1,132 @@
+//! Rows as stored in a `GnuCash` book, shared by every backend.
+//!
+//! A backend only has to fill these in: `NULL` becomes an empty string or
+//! `false`, flags become `bool`, and a zero denominator is rejected, so nothing
+//! above this layer deals with the quirks of a particular storage format.
+//! Fractions stay as `num` / `denom`; [`crate::query::fraction`] turns them
+//! into a [`crate::Num`].
+//!
+//! With the `mysql` / `postgresql` features these derive [`sqlx::FromRow`], so
+//! those backends' queries must return exactly these column names and types.
+
+use chrono::NaiveDateTime;
+use std::num::NonZeroI64;
+
+use crate::model::ReconcileState;
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Hash)]
+#[cfg_attr(any(feature = "mysql", feature = "postgresql"), derive(sqlx::FromRow))]
+pub struct AccountRow {
+    pub guid: String,
+    pub name: String,
+    pub account_type: String,
+    pub commodity_guid: String,
+    pub commodity_scu: i64,
+    pub non_std_scu: bool,
+    pub parent_guid: String,
+    pub code: String,
+    pub description: String,
+    pub hidden: bool,
+    pub placeholder: bool,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Hash)]
+#[cfg_attr(any(feature = "mysql", feature = "postgresql"), derive(sqlx::FromRow))]
+pub struct CommodityRow {
+    pub guid: String,
+    pub namespace: String,
+    pub mnemonic: String,
+    pub fullname: String,
+    pub cusip: String,
+    pub fraction: i64,
+    pub quote_flag: bool,
+    pub quote_source: String,
+    pub quote_tz: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+#[cfg_attr(any(feature = "mysql", feature = "postgresql"), derive(sqlx::FromRow))]
+pub struct PriceRow {
+    pub guid: String,
+    pub commodity_guid: String,
+    pub currency_guid: String,
+    pub date: NaiveDateTime,
+    pub source: String,
+    pub r#type: String,
+    pub value_num: i64,
+    #[cfg_attr(any(feature = "mysql", feature = "postgresql"), sqlx(try_from = "i64"))]
+    pub value_denom: NonZeroI64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+#[cfg_attr(any(feature = "mysql", feature = "postgresql"), derive(sqlx::FromRow))]
+pub struct SplitRow {
+    pub guid: String,
+    pub tx_guid: String,
+    pub account_guid: String,
+    pub memo: String,
+    pub action: String,
+    #[cfg_attr(
+        any(feature = "mysql", feature = "postgresql"),
+        sqlx(try_from = "String")
+    )]
+    pub reconcile_state: ReconcileState,
+    /// `NULL`, or the Unix epoch some `GnuCash` versions write for "never".
+    pub reconcile_date: Option<NaiveDateTime>,
+    pub value_num: i64,
+    #[cfg_attr(any(feature = "mysql", feature = "postgresql"), sqlx(try_from = "i64"))]
+    pub value_denom: NonZeroI64,
+    pub quantity_num: i64,
+    #[cfg_attr(any(feature = "mysql", feature = "postgresql"), sqlx(try_from = "i64"))]
+    pub quantity_denom: NonZeroI64,
+    pub lot_guid: String,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Hash)]
+#[cfg_attr(any(feature = "mysql", feature = "postgresql"), derive(sqlx::FromRow))]
+pub struct TransactionRow {
+    pub guid: String,
+    pub currency_guid: String,
+    pub num: String,
+    pub post_date: NaiveDateTime,
+    pub enter_date: NaiveDateTime,
+    pub description: String,
+}
+
+/// Denominator of the `Default` rows; parsers reject records without a fraction,
+/// so it never reaches a value computation.
+const ONE: NonZeroI64 = NonZeroI64::new(1).unwrap();
+
+impl Default for PriceRow {
+    fn default() -> Self {
+        Self {
+            guid: String::new(),
+            commodity_guid: String::new(),
+            currency_guid: String::new(),
+            date: NaiveDateTime::default(),
+            source: String::new(),
+            r#type: String::new(),
+            value_num: 0,
+            value_denom: ONE,
+        }
+    }
+}
+
+impl Default for SplitRow {
+    fn default() -> Self {
+        Self {
+            guid: String::new(),
+            tx_guid: String::new(),
+            account_guid: String::new(),
+            memo: String::new(),
+            action: String::new(),
+            reconcile_state: ReconcileState::default(),
+            reconcile_date: None,
+            value_num: 0,
+            value_denom: ONE,
+            quantity_num: 0,
+            quantity_denom: ONE,
+            lot_guid: String::new(),
+        }
+    }
+}

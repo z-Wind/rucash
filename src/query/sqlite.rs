@@ -44,6 +44,16 @@ impl SQLiteQuery {
 
 impl Query for SQLiteQuery {}
 
+/// A nullable text column; `NULL` reads as an empty string.
+fn text(row: &Row<'_>, index: usize) -> rusqlite::Result<String> {
+    Ok(row.get::<_, Option<String>>(index)?.unwrap_or_default())
+}
+
+/// A nullable flag column; `NULL` reads as `false`.
+fn flag(row: &Row<'_>, index: usize) -> rusqlite::Result<bool> {
+    Ok(row.get::<_, Option<bool>>(index)?.unwrap_or(false))
+}
+
 impl SQLiteQuery {
     /// Runs `sql` on a pooled connection (off the async runtime), binding
     /// `binds` to `?1`, `?2`, ..., and maps every row.

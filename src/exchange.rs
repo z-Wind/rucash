@@ -15,7 +15,7 @@ use tracing::instrument;
 use crate::Num;
 use crate::error::Error;
 use crate::model::Commodity;
-use crate::query::{CommodityQ, CommodityT, PriceQ, PriceT, Query};
+use crate::query::{CommodityQ, PriceQ, Query, fraction};
 
 /// Arithmetic on rates. `f64` and `Decimal` fail differently (inf/NaN vs. panic),
 /// so every operation that can go wrong is funnelled through here.
@@ -94,29 +94,29 @@ impl Exchange {
         let commodities: HashSet<String> = CommodityQ::all(query)
             .await
             .inspect_err(|e| tracing::error!("failed to fetch commodities: {e}"))?
-            .iter()
-            .map(|c| c.guid().to_string())
+            .into_iter()
+            .map(|c| c.guid)
             .collect();
 
         let prices = PriceQ::all(query)
             .await
             .inspect_err(|e| tracing::error!("failed to fetch prices: {e}"))?
-            .iter()
+            .into_iter()
             .map(|p| {
-                for guid in [p.commodity_guid(), p.currency_guid()] {
+                for guid in [&p.commodity_guid, &p.currency_guid] {
                     if !commodities.contains(guid) {
                         return Err(Error::GuidNotFound {
                             model: "Commodity".to_string(),
-                            guid: guid.to_string(),
+                            guid: guid.clone(),
                         });
                     }
                 }
                 Ok(PriceRecord {
-                    guid: p.guid().to_string(),
-                    commodity_guid: p.commodity_guid().to_string(),
-                    currency_guid: p.currency_guid().to_string(),
-                    value: p.value(),
-                    date: p.datetime(),
+                    value: fraction(p.value_num, p.value_denom),
+                    guid: p.guid,
+                    commodity_guid: p.commodity_guid,
+                    currency_guid: p.currency_guid,
+                    date: p.date,
                 })
             })
             .collect::<Result<Vec<_>, _>>()

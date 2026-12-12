@@ -1,51 +1,14 @@
 // ref: https://wiki.gnucash.org/wiki/GnuCash_XML_format
 
-use chrono::{DateTime, NaiveDateTime};
 use roxmltree::Node;
-use std::num::NonZeroI64;
 use tracing::instrument;
 
 use super::XMLQuery;
 use crate::error::Error;
-use crate::model::ReconcileState;
-use crate::query::{SplitQ, SplitT};
+use crate::query::SplitQ;
+use crate::query::row::SplitRow;
 
-#[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Hash)]
-pub struct Split {
-    pub guid: String,
-    pub tx_guid: String,
-    pub account_guid: String,
-    pub memo: String,
-    pub action: String,
-    pub reconcile_state: ReconcileState,
-    pub reconcile_date: Option<NaiveDateTime>,
-    pub value_num: i64,
-    pub value_denom: NonZeroI64,
-    pub quantity_num: i64,
-    pub quantity_denom: NonZeroI64,
-    pub lot_guid: Option<String>,
-}
-
-impl Default for Split {
-    fn default() -> Self {
-        Self {
-            guid: String::default(),
-            tx_guid: String::default(),
-            account_guid: String::default(),
-            memo: String::default(),
-            action: String::default(),
-            reconcile_state: ReconcileState::NotReconciled,
-            reconcile_date: None,
-            value_num: 0,
-            value_denom: super::DENOM_ONE,
-            quantity_num: 0,
-            quantity_denom: super::DENOM_ONE,
-            lot_guid: None,
-        }
-    }
-}
-
-impl Split {
+impl SplitRow {
     pub(super) fn try_from(tx_guid: String, n: Node) -> Result<Self, Error> {
         let mut split = Self {
             tx_guid,
@@ -127,95 +90,36 @@ impl Split {
     }
 }
 
-impl SplitT for Split {
-    fn guid(&self) -> &str {
-        &self.guid
-    }
-    fn tx_guid(&self) -> &str {
-        &self.tx_guid
-    }
-    fn account_guid(&self) -> &str {
-        &self.account_guid
-    }
-    fn memo(&self) -> &str {
-        &self.memo
-    }
-    fn action(&self) -> &str {
-        &self.action
-    }
-    fn reconcile_state(&self) -> ReconcileState {
-        self.reconcile_state
-    }
-    fn reconcile_datetime(&self) -> Option<NaiveDateTime> {
-        let datetime = self.reconcile_date?;
-        if datetime.and_utc() == DateTime::UNIX_EPOCH {
-            return None;
-        }
-        Some(datetime)
-    }
-    fn lot_guid(&self) -> &str {
-        self.lot_guid.as_deref().unwrap_or_default()
-    }
-
-    fn value(&self) -> crate::Num {
-        crate::query::fraction(self.value_num, self.value_denom)
-    }
-
-    fn quantity(&self) -> crate::Num {
-        crate::query::fraction(self.quantity_num, self.quantity_denom)
-    }
-}
-
 impl SplitQ for XMLQuery {
-    type Item = Split;
-
     #[instrument(skip(self))]
-    async fn all(&self) -> Result<Vec<Self::Item>, Error> {
+    async fn all(&self) -> Result<Vec<SplitRow>, Error> {
         Ok(super::values(&self.cache()?.splits))
     }
 
     #[instrument(skip(self))]
-    async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
+    async fn guid(&self, guid: &str) -> Result<Option<SplitRow>, Error> {
         Ok(super::get(&self.cache()?.splits, guid))
     }
 
     #[instrument(skip(self))]
-    async fn account(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
+    async fn account(&self, guid: &str) -> Result<Vec<SplitRow>, Error> {
         Ok(super::group(&self.cache()?.account_splits, guid))
     }
 
     #[instrument(skip(self))]
-    async fn transaction(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
+    async fn transaction(&self, guid: &str) -> Result<Vec<SplitRow>, Error> {
         Ok(super::group(&self.cache()?.transaction_splits, guid))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    #[cfg(not(feature = "decimal"))]
-    use float_cmp::assert_approx_eq;
     use pretty_assertions::assert_eq;
     use roxmltree::Document;
     use test_log::test;
-    use tokio::sync::OnceCell;
 
     use super::*;
-    #[cfg(feature = "decimal")]
-    use rust_decimal::Decimal;
-
-    static Q: OnceCell<XMLQuery> = OnceCell::const_new();
-    async fn setup() -> &'static XMLQuery {
-        Q.get_or_init(|| async {
-            let path: &str = &format!(
-                "{}/tests/db/xml/complex_sample.gnucash",
-                env!("CARGO_MANIFEST_DIR")
-            );
-
-            tracing::debug!("work_dir: {:?}", std::env::current_dir());
-            XMLQuery::new(path).unwrap()
-        })
-        .await
-    }
+    use crate::model::ReconcileState;
 
     #[test]
     fn test_try_from_element() {
@@ -266,7 +170,8 @@ mod tests {
         let doc = Document::parse(data).unwrap();
         let n = doc.descendants().find(|n| n.has_tag_name("split")).unwrap();
 
-        let split = Split::try_from(String::from("6c8876003c4a6026e38e3afb67d6f2b1"), n).unwrap();
+        let split =
+            SplitRow::try_from(String::from("6c8876003c4a6026e38e3afb67d6f2b1"), n).unwrap();
 
         assert_eq!(split.guid, "de832fe97e37811a7fff7e28b3a43425");
         assert_eq!(split.tx_guid, "6c8876003c4a6026e38e3afb67d6f2b1");
@@ -280,85 +185,8 @@ mod tests {
         );
         assert_eq!(split.value_num, 15000);
         assert_eq!(split.value_denom.get(), 100);
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, 150.0, split.value());
-        #[cfg(feature = "decimal")]
-        assert_eq!(Decimal::new(150, 0), split.value());
         assert_eq!(split.quantity_num, 15000);
         assert_eq!(split.quantity_denom.get(), 100);
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, 150.0, split.quantity());
-        #[cfg(feature = "decimal")]
-        assert_eq!(Decimal::new(150, 0), split.quantity());
-        assert_eq!(split.lot_guid, None);
-    }
-
-    #[test(tokio::test)]
-    async fn test_split() {
-        let query = setup().await;
-        let result = query
-            .guid("de832fe97e37811a7fff7e28b3a43425")
-            .await
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(result.guid(), "de832fe97e37811a7fff7e28b3a43425");
-        assert_eq!(result.tx_guid(), "6c8876003c4a6026e38e3afb67d6f2b1");
-        assert_eq!(result.account_guid(), "93fc043c3062aaa1297b30e543d2cd0d");
-        assert_eq!(result.memo(), "");
-        assert_eq!(result.action(), "");
-        assert_eq!(result.reconcile_state(), ReconcileState::NotReconciled);
-        assert_eq!(result.reconcile_datetime(), None);
-        assert_eq!(result.lot_guid(), "");
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, result.value(), 150.0);
-        #[cfg(feature = "decimal")]
-        assert_eq!(result.value(), Decimal::new(150, 0));
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, result.quantity(), 150.0);
-        #[cfg(feature = "decimal")]
-        assert_eq!(result.quantity(), Decimal::new(150, 0));
-    }
-
-    #[test(tokio::test)]
-    async fn test_all() {
-        let query = setup().await;
-        let result = query.all().await.unwrap();
-        assert_eq!(result.len(), 25);
-    }
-
-    #[test(tokio::test)]
-    async fn test_guid() {
-        let query = setup().await;
-        let result = query
-            .guid("de832fe97e37811a7fff7e28b3a43425")
-            .await
-            .unwrap()
-            .unwrap();
-
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, result.value(), 150.0);
-        #[cfg(feature = "decimal")]
-        assert_eq!(result.value(), Decimal::new(150, 0));
-    }
-
-    #[test(tokio::test)]
-    async fn test_account_guid() {
-        let query = setup().await;
-        let result = query
-            .account("93fc043c3062aaa1297b30e543d2cd0d")
-            .await
-            .unwrap();
-        assert_eq!(result.len(), 3);
-    }
-
-    #[test(tokio::test)]
-    async fn test_tx_guid() {
-        let query = setup().await;
-        let result = query
-            .transaction("6c8876003c4a6026e38e3afb67d6f2b1")
-            .await
-            .unwrap();
-        assert_eq!(result.len(), 2);
+        assert_eq!(split.lot_guid, "");
     }
 }

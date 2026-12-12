@@ -3,24 +3,12 @@
 use rusqlite::Row;
 use tracing::instrument;
 
-use super::SQLiteQuery;
+use super::{SQLiteQuery, text};
 use crate::error::Error;
-use crate::query::{CommodityQ, CommodityT};
+use crate::query::CommodityQ;
+use crate::query::row::CommodityRow;
 
-#[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Hash)]
-pub struct Commodity {
-    pub(crate) guid: String,
-    pub(crate) namespace: String,
-    pub(crate) mnemonic: String,
-    pub(crate) fullname: Option<String>,
-    pub(crate) cusip: Option<String>,
-    pub(crate) fraction: i64,
-    pub(crate) quote_flag: i64,
-    pub(crate) quote_source: Option<String>,
-    pub(crate) quote_tz: Option<String>,
-}
-
-impl<'a> TryFrom<&'a Row<'a>> for Commodity {
+impl<'a> TryFrom<&'a Row<'a>> for CommodityRow {
     type Error = rusqlite::Error;
 
     fn try_from(row: &'a Row<'a>) -> Result<Self, Self::Error> {
@@ -28,43 +16,13 @@ impl<'a> TryFrom<&'a Row<'a>> for Commodity {
             guid: row.get(0)?,
             namespace: row.get(1)?,
             mnemonic: row.get(2)?,
-            fullname: row.get(3)?,
-            cusip: row.get(4)?,
+            fullname: text(row, 3)?,
+            cusip: text(row, 4)?,
             fraction: row.get(5)?,
             quote_flag: row.get(6)?,
-            quote_source: row.get(7)?,
-            quote_tz: row.get(8)?,
+            quote_source: text(row, 7)?,
+            quote_tz: text(row, 8)?,
         })
-    }
-}
-
-impl CommodityT for Commodity {
-    fn guid(&self) -> &str {
-        &self.guid
-    }
-    fn namespace(&self) -> &str {
-        &self.namespace
-    }
-    fn mnemonic(&self) -> &str {
-        &self.mnemonic
-    }
-    fn fullname(&self) -> &str {
-        self.fullname.as_deref().unwrap_or_default()
-    }
-    fn cusip(&self) -> &str {
-        self.cusip.as_deref().unwrap_or_default()
-    }
-    fn fraction(&self) -> i64 {
-        self.fraction
-    }
-    fn quote_flag(&self) -> bool {
-        self.quote_flag != 0
-    }
-    fn quote_source(&self) -> &str {
-        self.quote_source.as_deref().unwrap_or_default()
-    }
-    fn quote_tz(&self) -> &str {
-        self.quote_tz.as_deref().unwrap_or_default()
     }
 }
 
@@ -83,21 +41,19 @@ FROM commodities
 ";
 
 impl CommodityQ for SQLiteQuery {
-    type Item = Commodity;
-
     #[instrument(skip(self))]
-    async fn all(&self) -> Result<Vec<Self::Item>, Error> {
+    async fn all(&self) -> Result<Vec<CommodityRow>, Error> {
         self.fetch_all(SEL.to_string(), &[]).await
     }
 
     #[instrument(skip(self))]
-    async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
+    async fn guid(&self, guid: &str) -> Result<Option<CommodityRow>, Error> {
         self.fetch_optional(format!("{SEL}\nWHERE guid = ?1"), &[guid])
             .await
     }
 
     #[instrument(skip(self))]
-    async fn namespace(&self, namespace: &str) -> Result<Vec<Self::Item>, Error> {
+    async fn namespace(&self, namespace: &str) -> Result<Vec<CommodityRow>, Error> {
         self.fetch_all(format!("{SEL}\nWHERE namespace = ?1"), &[namespace])
             .await
     }
@@ -105,10 +61,7 @@ impl CommodityQ for SQLiteQuery {
 
 #[cfg(test)]
 mod tests {
-    use pretty_assertions::assert_eq;
-    use test_log::test;
-    use tokio::sync::OnceCell;
-
+    #[cfg(feature = "schema")]
     use super::*;
 
     #[cfg(feature = "schema")]
@@ -134,64 +87,5 @@ mod tests {
             "quote_source",
             "quote_tz",
         ]));
-    }
-
-    static Q: OnceCell<SQLiteQuery> = OnceCell::const_new();
-    async fn setup() -> &'static SQLiteQuery {
-        Q.get_or_init(|| async {
-            let uri: &str = &format!(
-                "{}/tests/db/sqlite/complex_sample.gnucash",
-                env!("CARGO_MANIFEST_DIR")
-            );
-
-            tracing::debug!("work_dir: {:?}", std::env::current_dir());
-            SQLiteQuery::new(uri).unwrap()
-        })
-        .await
-    }
-
-    #[test(tokio::test)]
-    async fn test_commodity() {
-        let query = setup().await;
-        let result = query
-            .guid("346629655191dcf59a7e2c2a85b70f69")
-            .await
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(result.guid(), "346629655191dcf59a7e2c2a85b70f69");
-        assert_eq!(result.namespace(), "CURRENCY");
-        assert_eq!(result.mnemonic(), "EUR");
-        assert_eq!(result.fullname(), "Euro");
-        assert_eq!(result.cusip(), "978");
-        assert_eq!(result.fraction(), 100);
-        assert_eq!(result.quote_flag(), true);
-        assert_eq!(result.quote_source(), "currency");
-        assert_eq!(result.quote_tz(), "");
-    }
-
-    #[test(tokio::test)]
-    async fn test_all() {
-        let query = setup().await;
-        let result = query.all().await.unwrap();
-        assert_eq!(result.len(), 5);
-    }
-
-    #[test(tokio::test)]
-    async fn test_guid() {
-        let query = setup().await;
-        let result = query
-            .guid("346629655191dcf59a7e2c2a85b70f69")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(result.fullname.as_ref().unwrap(), "Euro");
-    }
-
-    #[test(tokio::test)]
-    async fn test_namespace() {
-        let query = setup().await;
-        let result = query.namespace("CURRENCY").await.unwrap();
-        assert_eq!(result.len(), 4);
     }
 }

@@ -16,26 +16,26 @@ use tracing::instrument;
 
 use super::Query;
 use crate::error::Error;
-use account::Account;
-use commodity::Commodity;
-use price::Price;
-use split::Split;
-use transaction::Transaction;
+use crate::query::row::AccountRow;
+use crate::query::row::CommodityRow;
+use crate::query::row::PriceRow;
+use crate::query::row::SplitRow;
+use crate::query::row::TransactionRow;
 
-type AccountMap = Arc<HashMap<String, Arc<Account>>>;
-type AccountsMap = Arc<HashMap<String, Vec<Arc<Account>>>>;
+type AccountMap = Arc<HashMap<String, Arc<AccountRow>>>;
+type AccountsMap = Arc<HashMap<String, Vec<Arc<AccountRow>>>>;
 
-type CommodityMap = Arc<HashMap<String, Arc<Commodity>>>;
-type CommoditiesMap = Arc<HashMap<String, Vec<Arc<Commodity>>>>;
+type CommodityMap = Arc<HashMap<String, Arc<CommodityRow>>>;
+type CommoditiesMap = Arc<HashMap<String, Vec<Arc<CommodityRow>>>>;
 
-type PriceMap = Arc<HashMap<String, Arc<Price>>>;
-type PricesMap = Arc<HashMap<String, Vec<Arc<Price>>>>;
+type PriceMap = Arc<HashMap<String, Arc<PriceRow>>>;
+type PricesMap = Arc<HashMap<String, Vec<Arc<PriceRow>>>>;
 
-type SplitMap = Arc<HashMap<String, Arc<Split>>>;
-type SplitsMap = Arc<HashMap<String, Vec<Arc<Split>>>>;
+type SplitMap = Arc<HashMap<String, Arc<SplitRow>>>;
+type SplitsMap = Arc<HashMap<String, Vec<Arc<SplitRow>>>>;
 
-type TransactionMap = Arc<HashMap<String, Arc<Transaction>>>;
-type TransactionsMap = Arc<HashMap<String, Vec<Arc<Transaction>>>>;
+type TransactionMap = Arc<HashMap<String, Arc<TransactionRow>>>;
+type TransactionsMap = Arc<HashMap<String, Vec<Arc<TransactionRow>>>>;
 
 #[derive(Debug, Clone)]
 struct XMLCache {
@@ -141,22 +141,22 @@ impl XMLQuery {
         book: roxmltree::Node,
     ) -> Result<(AccountMap, AccountsMap, AccountsMap, AccountsMap), Error> {
         let mut accounts_map = HashMap::new();
-        let mut commodity_accounts_map: HashMap<String, Vec<Arc<Account>>> = HashMap::new();
-        let mut same_parent_accounts_map: HashMap<String, Vec<Arc<Account>>> = HashMap::new();
-        let mut name_accounts_map: HashMap<String, Vec<Arc<Account>>> = HashMap::new();
+        let mut commodity_accounts_map: HashMap<String, Vec<Arc<AccountRow>>> = HashMap::new();
+        let mut same_parent_accounts_map: HashMap<String, Vec<Arc<AccountRow>>> = HashMap::new();
+        let mut name_accounts_map: HashMap<String, Vec<Arc<AccountRow>>> = HashMap::new();
 
         for n in book.children().filter(|n| n.has_tag_name("account")) {
-            let account = Arc::new(Account::try_from(n)?);
+            let account = Arc::new(AccountRow::try_from(n)?);
 
             accounts_map.insert(account.guid.clone(), account.clone());
 
             commodity_accounts_map
-                .entry(account.commodity_guid.clone().unwrap_or_default())
+                .entry(account.commodity_guid.clone())
                 .or_default()
                 .push(account.clone());
 
             same_parent_accounts_map
-                .entry(account.parent_guid.clone().unwrap_or_default())
+                .entry(account.parent_guid.clone())
                 .or_default()
                 .push(account.clone());
 
@@ -176,10 +176,10 @@ impl XMLQuery {
 
     fn parse_commodity_map(book: roxmltree::Node) -> Result<(CommodityMap, CommoditiesMap), Error> {
         let mut commodity_map = HashMap::new();
-        let mut namespace_commodities: HashMap<String, Vec<Arc<Commodity>>> = HashMap::new();
+        let mut namespace_commodities: HashMap<String, Vec<Arc<CommodityRow>>> = HashMap::new();
 
         for n in book.children().filter(|n| n.has_tag_name("commodity")) {
-            let commodity = Arc::new(Commodity::try_from(n)?);
+            let commodity = Arc::new(CommodityRow::try_from(n)?);
 
             commodity_map.insert(commodity.guid.clone(), commodity.clone());
         }
@@ -190,7 +190,7 @@ impl XMLQuery {
                     .children()
                     .filter(|n| matches!(n.tag_name().name(), "commodity" | "currency"))
                 {
-                    let commodity = Arc::new(Commodity::try_from(child)?);
+                    let commodity = Arc::new(CommodityRow::try_from(child)?);
 
                     commodity_map
                         .entry(commodity.guid.clone())
@@ -211,12 +211,12 @@ impl XMLQuery {
 
     fn parse_price_map(book: roxmltree::Node) -> Result<(PriceMap, PricesMap, PricesMap), Error> {
         let mut price_map = HashMap::new();
-        let mut commodity_prices: HashMap<String, Vec<Arc<Price>>> = HashMap::new();
-        let mut currency_prices: HashMap<String, Vec<Arc<Price>>> = HashMap::new();
+        let mut commodity_prices: HashMap<String, Vec<Arc<PriceRow>>> = HashMap::new();
+        let mut currency_prices: HashMap<String, Vec<Arc<PriceRow>>> = HashMap::new();
 
         if let Some(n) = book.children().find(|n| n.has_tag_name("pricedb")) {
             for price in n.children().filter(|n| n.has_tag_name("price")) {
-                let price = Arc::new(Price::try_from(price)?);
+                let price = Arc::new(PriceRow::try_from(price)?);
 
                 price_map.entry(price.guid.clone()).or_insert(price.clone());
 
@@ -241,8 +241,8 @@ impl XMLQuery {
 
     fn parse_split_map(book: roxmltree::Node) -> Result<(SplitMap, SplitsMap, SplitsMap), Error> {
         let mut split_map = HashMap::new();
-        let mut account_splits_map: HashMap<String, Vec<Arc<Split>>> = HashMap::new();
-        let mut transaction_splits_map: HashMap<String, Vec<Arc<Split>>> = HashMap::new();
+        let mut account_splits_map: HashMap<String, Vec<Arc<SplitRow>>> = HashMap::new();
+        let mut transaction_splits_map: HashMap<String, Vec<Arc<SplitRow>>> = HashMap::new();
 
         for transaction in book.children().filter(|n| n.has_tag_name("transaction")) {
             let tx_guid = transaction
@@ -265,7 +265,7 @@ impl XMLQuery {
                 .children()
                 .filter(|n| n.has_tag_name("split"))
             {
-                let split = Arc::new(Split::try_from(tx_guid.clone(), split)?);
+                let split = Arc::new(SplitRow::try_from(tx_guid.clone(), split)?);
                 split_map.insert(split.guid.clone(), split.clone());
 
                 account_splits_map
@@ -291,10 +291,11 @@ impl XMLQuery {
         book: roxmltree::Node,
     ) -> Result<(TransactionMap, TransactionsMap), Error> {
         let mut transaction_map = HashMap::new();
-        let mut currency_transactions_map: HashMap<String, Vec<Arc<Transaction>>> = HashMap::new();
+        let mut currency_transactions_map: HashMap<String, Vec<Arc<TransactionRow>>> =
+            HashMap::new();
 
         for n in book.children().filter(|n| n.has_tag_name("transaction")) {
-            let transaction = Arc::new(Transaction::try_from(n)?);
+            let transaction = Arc::new(TransactionRow::try_from(n)?);
 
             transaction_map.insert(transaction.guid.clone(), transaction.clone());
 
@@ -417,10 +418,6 @@ pub(super) fn commodity_ref(
 pub(super) fn parse_timestamp(text: &str) -> Result<chrono::NaiveDateTime, Error> {
     Ok(chrono::DateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S %z")?.naive_utc())
 }
-
-/// Placeholder denominator for `Default` impls; the parsers reject records
-/// whose fraction element is missing, so it never reaches a value computation.
-pub(super) const DENOM_ONE: NonZeroI64 = NonZeroI64::new(1).unwrap();
 
 /// Parse a `GnuCash` `num/denom` fraction such as `"1000/10"`.
 ///

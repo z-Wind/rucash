@@ -1,31 +1,14 @@
 // ref: https://piecash.readthedocs.io/en/master/object_model.html
 // ref: https://wiki.gnucash.org/wiki/SQL
 
-use chrono::{DateTime, NaiveDateTime};
 use rusqlite::Row;
-use std::num::NonZeroI64;
 use tracing::instrument;
 
-use super::SQLiteQuery;
+use super::{SQLiteQuery, text};
 use crate::error::Error;
 use crate::model::ReconcileState;
-use crate::query::{SplitQ, SplitT};
-
-#[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Hash)]
-pub struct Split {
-    pub guid: String,
-    pub tx_guid: String,
-    pub account_guid: String,
-    pub memo: String,
-    pub action: String,
-    pub reconcile_state: ReconcileState,
-    pub reconcile_date: Option<NaiveDateTime>,
-    pub value_num: i64,
-    pub value_denom: NonZeroI64,
-    pub quantity_num: i64,
-    pub quantity_denom: NonZeroI64,
-    pub lot_guid: Option<String>,
-}
+use crate::query::SplitQ;
+use crate::query::row::SplitRow;
 
 impl rusqlite::types::FromSql for ReconcileState {
     fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
@@ -36,7 +19,7 @@ impl rusqlite::types::FromSql for ReconcileState {
     }
 }
 
-impl<'a> TryFrom<&'a Row<'a>> for Split {
+impl<'a> TryFrom<&'a Row<'a>> for SplitRow {
     type Error = rusqlite::Error;
 
     fn try_from(row: &'a Row<'a>) -> Result<Self, Self::Error> {
@@ -52,47 +35,8 @@ impl<'a> TryFrom<&'a Row<'a>> for Split {
             value_denom: row.get(8)?,
             quantity_num: row.get(9)?,
             quantity_denom: row.get(10)?,
-            lot_guid: row.get(11)?,
+            lot_guid: text(row, 11)?,
         })
-    }
-}
-
-impl SplitT for Split {
-    fn guid(&self) -> &str {
-        &self.guid
-    }
-    fn tx_guid(&self) -> &str {
-        &self.tx_guid
-    }
-    fn account_guid(&self) -> &str {
-        &self.account_guid
-    }
-    fn memo(&self) -> &str {
-        &self.memo
-    }
-    fn action(&self) -> &str {
-        &self.action
-    }
-    fn reconcile_state(&self) -> ReconcileState {
-        self.reconcile_state
-    }
-    fn reconcile_datetime(&self) -> Option<NaiveDateTime> {
-        let datetime = self.reconcile_date?;
-        if datetime.and_utc() == DateTime::UNIX_EPOCH {
-            return None;
-        }
-        Some(datetime)
-    }
-    fn lot_guid(&self) -> &str {
-        self.lot_guid.as_deref().unwrap_or_default()
-    }
-
-    fn value(&self) -> crate::Num {
-        crate::query::fraction(self.value_num, self.value_denom)
-    }
-
-    fn quantity(&self) -> crate::Num {
-        crate::query::fraction(self.quantity_num, self.quantity_denom)
     }
 }
 
@@ -114,27 +58,25 @@ FROM splits
 ";
 
 impl SplitQ for SQLiteQuery {
-    type Item = Split;
-
     #[instrument(skip(self))]
-    async fn all(&self) -> Result<Vec<Self::Item>, Error> {
+    async fn all(&self) -> Result<Vec<SplitRow>, Error> {
         self.fetch_all(SEL.to_string(), &[]).await
     }
 
     #[instrument(skip(self))]
-    async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
+    async fn guid(&self, guid: &str) -> Result<Option<SplitRow>, Error> {
         self.fetch_optional(format!("{SEL}\nWHERE guid = ?1"), &[guid])
             .await
     }
 
     #[instrument(skip(self))]
-    async fn account(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
+    async fn account(&self, guid: &str) -> Result<Vec<SplitRow>, Error> {
         self.fetch_all(format!("{SEL}\nWHERE account_guid = ?1"), &[guid])
             .await
     }
 
     #[instrument(skip(self))]
-    async fn transaction(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
+    async fn transaction(&self, guid: &str) -> Result<Vec<SplitRow>, Error> {
         self.fetch_all(format!("{SEL}\nWHERE tx_guid = ?1"), &[guid])
             .await
     }
@@ -142,6 +84,8 @@ impl SplitQ for SQLiteQuery {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn test_try_from_row_reconcile_state() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -149,7 +93,7 @@ mod tests {
             conn.query_row(
                 "SELECT 'g', 't', 'a', '', '', ?1, NULL, 1, 1, 1, 1, NULL",
                 [state],
-                |row| Split::try_from(row),
+                |row| SplitRow::try_from(row),
             )
         };
 
@@ -160,16 +104,6 @@ mod tests {
         );
         assert!(parse("x").is_err());
     }
-
-    #[cfg(not(feature = "decimal"))]
-    use float_cmp::assert_approx_eq;
-    use pretty_assertions::assert_eq;
-    use test_log::test;
-    use tokio::sync::OnceCell;
-
-    use super::*;
-    #[cfg(feature = "decimal")]
-    use rust_decimal::Decimal;
 
     #[cfg(feature = "schema")]
     #[test]
@@ -197,88 +131,5 @@ mod tests {
             "quantity_denom",
             "lot_guid",
         ]));
-    }
-
-    static Q: OnceCell<SQLiteQuery> = OnceCell::const_new();
-    async fn setup() -> &'static SQLiteQuery {
-        Q.get_or_init(|| async {
-            let uri: &str = &format!(
-                "{}/tests/db/sqlite/complex_sample.gnucash",
-                env!("CARGO_MANIFEST_DIR")
-            );
-
-            tracing::debug!("work_dir: {:?}", std::env::current_dir());
-            SQLiteQuery::new(uri).unwrap()
-        })
-        .await
-    }
-
-    #[test(tokio::test)]
-    async fn test_split() {
-        let query = setup().await;
-        let result = query
-            .guid("de832fe97e37811a7fff7e28b3a43425")
-            .await
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(result.guid(), "de832fe97e37811a7fff7e28b3a43425");
-        assert_eq!(result.tx_guid(), "6c8876003c4a6026e38e3afb67d6f2b1");
-        assert_eq!(result.account_guid(), "93fc043c3062aaa1297b30e543d2cd0d");
-        assert_eq!(result.memo(), "");
-        assert_eq!(result.action(), "");
-        assert_eq!(result.reconcile_state(), ReconcileState::NotReconciled);
-        assert_eq!(result.reconcile_datetime(), None);
-        assert_eq!(result.lot_guid(), "");
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, result.value(), 150.0);
-        #[cfg(feature = "decimal")]
-        assert_eq!(result.value(), Decimal::new(150, 0));
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, result.quantity(), 150.0);
-        #[cfg(feature = "decimal")]
-        assert_eq!(result.quantity(), Decimal::new(150, 0));
-    }
-
-    #[test(tokio::test)]
-    async fn test_all() {
-        let query = setup().await;
-        let result = query.all().await.unwrap();
-        assert_eq!(result.len(), 25);
-    }
-
-    #[test(tokio::test)]
-    async fn test_guid() {
-        let query = setup().await;
-        let result = query
-            .guid("de832fe97e37811a7fff7e28b3a43425")
-            .await
-            .unwrap()
-            .unwrap();
-
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, result.value(), 150.0);
-        #[cfg(feature = "decimal")]
-        assert_eq!(result.value(), Decimal::new(150, 0));
-    }
-
-    #[test(tokio::test)]
-    async fn test_account_guid() {
-        let query = setup().await;
-        let result = query
-            .account("93fc043c3062aaa1297b30e543d2cd0d")
-            .await
-            .unwrap();
-        assert_eq!(result.len(), 3);
-    }
-
-    #[test(tokio::test)]
-    async fn test_tx_guid() {
-        let query = setup().await;
-        let result = query
-            .transaction("6c8876003c4a6026e38e3afb67d6f2b1")
-            .await
-            .unwrap();
-        assert_eq!(result.len(), 2);
     }
 }

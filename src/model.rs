@@ -15,13 +15,15 @@ use std::sync::Arc;
 
 use crate::error::Error;
 
-/// Wraps backend rows into models that share the same query handle.
-pub(crate) fn wrap_all<Q, T, M>(
-    items: &[T],
+/// Turns rows into models that share the same query handle.
+pub(crate) fn wrap_all<Q, R, M>(
+    rows: Vec<R>,
     query: &Arc<Q>,
-    wrap: impl Fn(&T, Arc<Q>) -> M,
+    wrap: impl Fn(R, Arc<Q>) -> M,
 ) -> Vec<M> {
-    items.iter().map(|item| wrap(item, query.clone())).collect()
+    rows.into_iter()
+        .map(|row| wrap(row, query.clone()))
+        .collect()
 }
 
 /// Resolves a reference that must exist, e.g. a split's account.

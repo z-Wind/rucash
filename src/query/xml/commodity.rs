@@ -5,22 +5,10 @@ use tracing::instrument;
 
 use super::XMLQuery;
 use crate::error::Error;
-use crate::query::{CommodityQ, CommodityT};
+use crate::query::CommodityQ;
+use crate::query::row::CommodityRow;
 
-#[derive(Default, Clone, Debug, Eq, PartialEq, PartialOrd, Hash)]
-pub struct Commodity {
-    pub(crate) guid: String,
-    pub(crate) namespace: String,
-    pub(crate) mnemonic: String,
-    pub(crate) fullname: Option<String>,
-    pub(crate) cusip: Option<String>,
-    pub(crate) fraction: i64,
-    pub(crate) quote_flag: bool,
-    pub(crate) quote_source: Option<String>,
-    pub(crate) quote_tz: Option<String>,
-}
-
-impl TryFrom<Node<'_, '_>> for Commodity {
+impl TryFrom<Node<'_, '_>> for CommodityRow {
     type Error = Error;
     fn try_from(n: Node) -> Result<Self, Error> {
         let mut commodity = Self {
@@ -49,10 +37,10 @@ impl TryFrom<Node<'_, '_>> for Commodity {
                         .to_string();
                 }
                 "name" => {
-                    commodity.fullname = child.text().map(std::string::ToString::to_string);
+                    commodity.fullname = child.text().unwrap_or_default().to_string();
                 }
                 "cusip" => {
-                    commodity.cusip = child.text().map(std::string::ToString::to_string);
+                    commodity.cusip = child.text().unwrap_or_default().to_string();
                 }
                 "fraction" => {
                     commodity.fraction = child.text().map(str::parse).transpose()?.unwrap_or(100);
@@ -61,10 +49,10 @@ impl TryFrom<Node<'_, '_>> for Commodity {
                     commodity.quote_flag = true;
                 }
                 "quote_source" => {
-                    commodity.quote_source = child.text().map(std::string::ToString::to_string);
+                    commodity.quote_source = child.text().unwrap_or_default().to_string();
                 }
                 "quote_tz" => {
-                    commodity.quote_tz = child.text().map(std::string::ToString::to_string);
+                    commodity.quote_tz = child.text().unwrap_or_default().to_string();
                 }
                 _ => {}
             }
@@ -87,53 +75,19 @@ impl TryFrom<Node<'_, '_>> for Commodity {
     }
 }
 
-impl CommodityT for Commodity {
-    fn guid(&self) -> &str {
-        &self.guid
-    }
-    fn namespace(&self) -> &str {
-        &self.namespace
-    }
-    fn mnemonic(&self) -> &str {
-        &self.mnemonic
-    }
-    // not support in xml
-    fn fullname(&self) -> &str {
-        self.fullname.as_deref().unwrap_or_default()
-    }
-    // not support in xml
-    fn cusip(&self) -> &str {
-        self.cusip.as_deref().unwrap_or_default()
-    }
-    fn fraction(&self) -> i64 {
-        self.fraction
-    }
-    fn quote_flag(&self) -> bool {
-        self.quote_flag
-    }
-    fn quote_source(&self) -> &str {
-        self.quote_source.as_deref().unwrap_or_default()
-    }
-    fn quote_tz(&self) -> &str {
-        self.quote_tz.as_deref().unwrap_or_default()
-    }
-}
-
 impl CommodityQ for XMLQuery {
-    type Item = Commodity;
-
     #[instrument(skip(self))]
-    async fn all(&self) -> Result<Vec<Self::Item>, Error> {
+    async fn all(&self) -> Result<Vec<CommodityRow>, Error> {
         Ok(super::values(&self.cache()?.commodities))
     }
 
     #[instrument(skip(self))]
-    async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
+    async fn guid(&self, guid: &str) -> Result<Option<CommodityRow>, Error> {
         Ok(super::get(&self.cache()?.commodities, guid))
     }
 
     #[instrument(skip(self))]
-    async fn namespace(&self, namespace: &str) -> Result<Vec<Self::Item>, Error> {
+    async fn namespace(&self, namespace: &str) -> Result<Vec<CommodityRow>, Error> {
         Ok(super::group(
             &self.cache()?.namespace_commodities,
             namespace,
@@ -146,22 +100,20 @@ mod tests {
     use pretty_assertions::assert_eq;
     use roxmltree::Document;
     use test_log::test;
-    use tokio::sync::OnceCell;
 
     use super::*;
 
-    static Q: OnceCell<XMLQuery> = OnceCell::const_new();
-    async fn setup() -> &'static XMLQuery {
-        Q.get_or_init(|| async {
-            let path: &str = &format!(
-                "{}/tests/db/xml/complex_sample.gnucash",
-                env!("CARGO_MANIFEST_DIR")
-            );
-
-            tracing::debug!("work_dir: {:?}", std::env::current_dir());
-            XMLQuery::new(path).unwrap()
-        })
-        .await
+    fn parse_commodities(body: &str) -> Vec<Result<CommodityRow, Error>> {
+        let data = format!(
+            r#"<?xml version="1.0" encoding="utf-8" ?>
+            <gnc-v2 xmlns:gnc="http://www.gnucash.org/XML/gnc"
+                    xmlns:cmdty="http://www.gnucash.org/XML/cmdty">{body}</gnc-v2>"#
+        );
+        let doc = Document::parse(&data).unwrap();
+        doc.descendants()
+            .filter(|n| n.has_tag_name("commodity"))
+            .map(CommodityRow::try_from)
+            .collect()
     }
 
     #[test]
@@ -213,30 +165,17 @@ mod tests {
             .find(|n| n.has_tag_name("commodity"))
             .unwrap();
 
-        let commodity = Commodity::try_from(n).unwrap();
+        let commodity = CommodityRow::try_from(n).unwrap();
 
         assert_eq!(commodity.guid, "CURRENCY::EUR");
         assert_eq!(commodity.namespace, "CURRENCY");
         assert_eq!(commodity.mnemonic, "EUR");
-        assert_eq!(commodity.fullname, None);
-        assert_eq!(commodity.cusip, None);
+        assert_eq!(commodity.fullname, "");
+        assert_eq!(commodity.cusip, "");
         assert_eq!(commodity.fraction, 100);
         assert_eq!(commodity.quote_flag, true);
-        assert_eq!(commodity.quote_source.as_ref().unwrap(), "currency");
-        assert_eq!(commodity.quote_tz, None);
-    }
-
-    fn parse_commodities(body: &str) -> Vec<Result<Commodity, Error>> {
-        let data = format!(
-            r#"<?xml version="1.0" encoding="utf-8" ?>
-            <gnc-v2 xmlns:gnc="http://www.gnucash.org/XML/gnc"
-                    xmlns:cmdty="http://www.gnucash.org/XML/cmdty">{body}</gnc-v2>"#
-        );
-        let doc = Document::parse(&data).unwrap();
-        doc.descendants()
-            .filter(|n| n.has_tag_name("commodity"))
-            .map(Commodity::try_from)
-            .collect()
+        assert_eq!(commodity.quote_source, "currency");
+        assert_eq!(commodity.quote_tz, "");
     }
 
     #[test]
@@ -267,42 +206,5 @@ mod tests {
             })
             .collect();
         assert_eq!(fields, ["namespace", "mnemonic"]);
-    }
-
-    #[test(tokio::test)]
-    async fn test_commodity() {
-        let query = setup().await;
-        let result = query.guid("CURRENCY::EUR").await.unwrap().unwrap();
-
-        assert_eq!(result.guid(), "CURRENCY::EUR");
-        assert_eq!(result.namespace(), "CURRENCY");
-        assert_eq!(result.mnemonic(), "EUR");
-        assert_eq!(result.fullname(), "");
-        assert_eq!(result.cusip(), "");
-        assert_eq!(result.fraction(), 100);
-        assert_eq!(result.quote_flag(), true);
-        assert_eq!(result.quote_source(), "currency");
-        assert_eq!(result.quote_tz(), "");
-    }
-
-    #[test(tokio::test)]
-    async fn test_all() {
-        let query = setup().await;
-        let result = query.all().await.unwrap();
-        assert_eq!(result.len(), 6);
-    }
-
-    #[test(tokio::test)]
-    async fn test_guid() {
-        let query = setup().await;
-        let result = query.guid("CURRENCY::EUR").await.unwrap().unwrap();
-        assert_eq!(result.guid, "CURRENCY::EUR");
-    }
-
-    #[test(tokio::test)]
-    async fn test_namespace() {
-        let query = setup().await;
-        let result = query.namespace("CURRENCY").await.unwrap();
-        assert_eq!(result.len(), 4);
     }
 }

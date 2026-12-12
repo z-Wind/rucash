@@ -5,7 +5,7 @@ use tracing::instrument;
 use crate::error::Error;
 use crate::exchange::Exchange;
 use crate::model::{Account, Commodity, Price, Split, Transaction, wrap_all};
-use crate::query::Query;
+use crate::query::{AccountQ, CommodityQ, PriceQ, Query, SplitQ, TransactionQ};
 
 #[derive(Debug, Clone)]
 pub struct Book<Q>
@@ -34,8 +34,8 @@ where
 
     #[instrument(skip(self))]
     pub async fn accounts(&self) -> Result<Vec<Account<Q>>, Error> {
-        let items = self.query.accounts().await?;
-        Ok(wrap_all(&items, &self.query, Account::from_with_query))
+        let items = AccountQ::all(&*self.query).await?;
+        Ok(wrap_all(items, &self.query, Account::from_row))
     }
 
     #[instrument(skip(self))]
@@ -43,8 +43,8 @@ where
         &self,
         name: &str,
     ) -> Result<Vec<Account<Q>>, Error> {
-        let items = self.query.accounts_contains_name_ignore_case(name).await?;
-        Ok(wrap_all(&items, &self.query, Account::from_with_query))
+        let items = AccountQ::contains_name_ignore_case(&*self.query, name).await?;
+        Ok(wrap_all(items, &self.query, Account::from_row))
     }
 
     #[instrument(skip(self))]
@@ -74,32 +74,32 @@ where
 
     #[instrument(skip(self))]
     pub async fn splits(&self) -> Result<Vec<Split<Q>>, Error> {
-        let items = self.query.splits().await?;
-        Ok(wrap_all(&items, &self.query, Split::from_with_query))
+        let items = SplitQ::all(&*self.query).await?;
+        Ok(wrap_all(items, &self.query, Split::from_row))
     }
 
     #[instrument(skip(self))]
     pub async fn transactions(&self) -> Result<Vec<Transaction<Q>>, Error> {
-        let items = self.query.transactions().await?;
-        Ok(wrap_all(&items, &self.query, Transaction::from_with_query))
+        let items = TransactionQ::all(&*self.query).await?;
+        Ok(wrap_all(items, &self.query, Transaction::from_row))
     }
 
     #[instrument(skip(self))]
     pub async fn prices(&self) -> Result<Vec<Price<Q>>, Error> {
-        let items = self.query.prices().await?;
-        Ok(wrap_all(&items, &self.query, Price::from_with_query))
+        let items = PriceQ::all(&*self.query).await?;
+        Ok(wrap_all(items, &self.query, Price::from_row))
     }
 
     #[instrument(skip(self))]
     pub async fn commodities(&self) -> Result<Vec<Commodity<Q>>, Error> {
-        let items = self.query.commodities().await?;
-        Ok(wrap_all(&items, &self.query, Commodity::from_with_query))
+        let items = CommodityQ::all(&*self.query).await?;
+        Ok(wrap_all(items, &self.query, Commodity::from_row))
     }
 
     #[instrument(skip(self))]
     pub async fn currencies(&self) -> Result<Vec<Commodity<Q>>, Error> {
-        let items = self.query.currencies().await?;
-        Ok(wrap_all(&items, &self.query, Commodity::from_with_query))
+        let items = CommodityQ::namespace(&*self.query, "CURRENCY").await?;
+        Ok(wrap_all(items, &self.query, Commodity::from_row))
     }
 
     #[instrument(skip(self, commodity, currency), fields(

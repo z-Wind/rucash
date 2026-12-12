@@ -1,11 +1,12 @@
-use chrono::NaiveDateTime;
+use chrono::{DateTime, NaiveDateTime};
 use std::sync::Arc;
 use tracing::instrument;
 
 use super::required;
 use crate::error::Error;
 use crate::model::{Account, Transaction};
-use crate::query::{AccountQ, Query, SplitT, TransactionQ};
+use crate::query::row::SplitRow;
+use crate::query::{AccountQ, Query, TransactionQ, fraction};
 
 /// Reconciliation state of a split, as stored by `GnuCash` (`n`/`c`/`y`/`f`/`v`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -84,20 +85,24 @@ impl<Q> Split<Q>
 where
     Q: Query,
 {
-    pub(crate) fn from_with_query<T: SplitT>(item: &T, query: Arc<Q>) -> Self {
+    pub(crate) fn from_row(row: SplitRow, query: Arc<Q>) -> Self {
+        // `GnuCash` writes the Unix epoch for "never reconciled" in SQL books.
+        let reconcile_datetime = row
+            .reconcile_date
+            .filter(|d| d.and_utc() != DateTime::UNIX_EPOCH);
         Self {
             query,
 
-            guid: item.guid().to_string(),
-            tx_guid: item.tx_guid().to_string(),
-            account_guid: item.account_guid().to_string(),
-            memo: item.memo().to_string(),
-            action: item.action().to_string(),
-            reconcile_state: item.reconcile_state(),
-            reconcile_datetime: item.reconcile_datetime(),
-            lot_guid: item.lot_guid().to_string(),
-            value: item.value(),
-            quantity: item.quantity(),
+            guid: row.guid,
+            tx_guid: row.tx_guid,
+            account_guid: row.account_guid,
+            memo: row.memo,
+            action: row.action,
+            reconcile_state: row.reconcile_state,
+            reconcile_datetime,
+            lot_guid: row.lot_guid,
+            value: fraction(row.value_num, row.value_denom),
+            quantity: fraction(row.quantity_num, row.quantity_denom),
         }
     }
 
@@ -105,14 +110,14 @@ where
     pub async fn transaction(&self) -> Result<Transaction<Q>, Error> {
         let guid = &self.tx_guid;
         let item = required("Transaction", guid, TransactionQ::guid(&*self.query, guid)).await?;
-        Ok(Transaction::from_with_query(&item, self.query.clone()))
+        Ok(Transaction::from_row(item, self.query.clone()))
     }
 
     #[instrument(skip(self), fields(split_guid = %self.guid, account_guid = %self.account_guid))]
     pub async fn account(&self) -> Result<Account<Q>, Error> {
         let guid = &self.account_guid;
         let item = required("Account", guid, AccountQ::guid(&*self.query, guid)).await?;
-        Ok(Account::from_with_query(&item, self.query.clone()))
+        Ok(Account::from_row(item, self.query.clone()))
     }
 }
 
@@ -147,16 +152,17 @@ mod tests {
     }
     async fn from_with_query<Q: Query>(q: Q, _: &Fixture) {
         let item = SplitQ::guid(&q, SPLIT).await.unwrap().unwrap();
-        let s = Split::from_with_query(&item, Arc::new(q));
+        let s = Split::from_row(item.clone(), Arc::new(q));
 
-        assert_eq!(s.guid, item.guid());
-        assert_eq!(s.tx_guid, item.tx_guid());
-        assert_eq!(s.account_guid, item.account_guid());
-        assert_eq!(s.memo, item.memo());
-        assert_eq!(s.action, item.action());
-        assert_eq!(s.reconcile_state, item.reconcile_state());
-        assert_eq!(s.reconcile_datetime, item.reconcile_datetime());
-        assert_eq!(s.lot_guid, item.lot_guid());
+        assert_eq!(s.guid, item.guid);
+        assert_eq!(s.tx_guid, item.tx_guid);
+        assert_eq!(s.account_guid, item.account_guid);
+        assert_eq!(s.memo, item.memo);
+        assert_eq!(s.action, item.action);
+        assert_eq!(s.reconcile_state, item.reconcile_state);
+        // The row may hold the Unix epoch for "never"; the model hides it.
+        assert_eq!(s.reconcile_datetime, None);
+        assert_eq!(s.lot_guid, item.lot_guid);
         assert_num(s.value, "150");
         assert_num(s.quantity, "150");
     }

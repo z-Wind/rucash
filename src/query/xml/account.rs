@@ -5,25 +5,10 @@ use tracing::instrument;
 
 use super::XMLQuery;
 use crate::error::Error;
-use crate::query::{AccountQ, AccountT, filter_name_contains_ignore_case};
+use crate::query::row::AccountRow;
+use crate::query::{AccountQ, filter_name_contains_ignore_case};
 
-#[allow(clippy::struct_field_names)]
-#[derive(Default, Clone, Debug, Eq, PartialEq, PartialOrd, Hash)]
-pub struct Account {
-    pub(crate) guid: String,
-    pub(crate) name: String,
-    pub(crate) account_type: String,
-    pub(crate) commodity_guid: Option<String>,
-    pub(crate) commodity_scu: i64,
-    pub(crate) non_std_scu: i64,
-    pub(crate) parent_guid: Option<String>,
-    pub(crate) code: Option<String>,
-    pub(crate) description: Option<String>,
-    pub(crate) hidden: bool,
-    pub(crate) placeholder: bool,
-}
-
-impl TryFrom<Node<'_, '_>> for Account {
+impl TryFrom<Node<'_, '_>> for AccountRow {
     type Error = Error;
     fn try_from(n: Node) -> Result<Self, Error> {
         let mut account = Self::default();
@@ -57,23 +42,22 @@ impl TryFrom<Node<'_, '_>> for Account {
                         .to_string();
                 }
                 "commodity" => {
-                    account.commodity_guid =
-                        Some(super::commodity_ref(child, "Account", "commodity")?);
+                    account.commodity_guid = super::commodity_ref(child, "Account", "commodity")?;
                 }
                 "commodity-scu" => {
                     account.commodity_scu = child.text().map_or(Ok(0), str::parse::<i64>)?;
                 }
                 "non-std-scu" => {
-                    account.non_std_scu = child.text().map_or(Ok(0), str::parse::<i64>)?;
+                    account.non_std_scu = child.text().map_or(Ok(0), str::parse::<i64>)? != 0;
                 }
                 "parent" => {
-                    account.parent_guid = child.text().map(std::string::ToString::to_string);
+                    account.parent_guid = child.text().unwrap_or_default().to_string();
                 }
                 "code" => {
-                    account.code = child.text().map(std::string::ToString::to_string);
+                    account.code = child.text().unwrap_or_default().to_string();
                 }
                 "description" => {
-                    account.description = child.text().map(std::string::ToString::to_string);
+                    account.description = child.text().unwrap_or_default().to_string();
                 }
                 "hidden" => {
                     account.hidden = child.text().is_some_and(|x| x == "true");
@@ -94,72 +78,34 @@ impl TryFrom<Node<'_, '_>> for Account {
     }
 }
 
-impl AccountT for Account {
-    fn guid(&self) -> &str {
-        &self.guid
-    }
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn account_type(&self) -> &str {
-        &self.account_type
-    }
-    fn commodity_guid(&self) -> &str {
-        self.commodity_guid.as_deref().unwrap_or_default()
-    }
-    fn commodity_scu(&self) -> i64 {
-        self.commodity_scu
-    }
-    fn non_std_scu(&self) -> bool {
-        self.non_std_scu != 0
-    }
-    fn parent_guid(&self) -> &str {
-        self.parent_guid.as_deref().unwrap_or_default()
-    }
-    fn code(&self) -> &str {
-        self.code.as_deref().unwrap_or_default()
-    }
-    fn description(&self) -> &str {
-        self.description.as_deref().unwrap_or_default()
-    }
-    fn hidden(&self) -> bool {
-        self.hidden
-    }
-    fn placeholder(&self) -> bool {
-        self.placeholder
-    }
-}
-
 impl AccountQ for XMLQuery {
-    type Item = Account;
-
     #[instrument(skip(self))]
-    async fn all(&self) -> Result<Vec<Self::Item>, Error> {
+    async fn all(&self) -> Result<Vec<AccountRow>, Error> {
         Ok(super::values(&self.cache()?.accounts))
     }
 
     #[instrument(skip(self))]
-    async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
+    async fn guid(&self, guid: &str) -> Result<Option<AccountRow>, Error> {
         Ok(super::get(&self.cache()?.accounts, guid))
     }
 
     #[instrument(skip(self))]
-    async fn commodity(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
+    async fn commodity(&self, guid: &str) -> Result<Vec<AccountRow>, Error> {
         Ok(super::group(&self.cache()?.commodity_accounts, guid))
     }
 
     #[instrument(skip(self))]
-    async fn parent(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
+    async fn parent(&self, guid: &str) -> Result<Vec<AccountRow>, Error> {
         Ok(super::group(&self.cache()?.same_parent_accounts, guid))
     }
 
     #[instrument(skip(self))]
-    async fn name(&self, name: &str) -> Result<Vec<Self::Item>, Error> {
+    async fn name(&self, name: &str) -> Result<Vec<AccountRow>, Error> {
         Ok(super::group(&self.cache()?.name_accounts, name))
     }
 
     #[instrument(skip(self))]
-    async fn contains_name_ignore_case(&self, name: &str) -> Result<Vec<Self::Item>, Error> {
+    async fn contains_name_ignore_case(&self, name: &str) -> Result<Vec<AccountRow>, Error> {
         let accounts = AccountQ::all(self).await?;
         Ok(filter_name_contains_ignore_case(accounts, name))
     }
@@ -170,23 +116,8 @@ mod tests {
     use pretty_assertions::assert_eq;
     use roxmltree::Document;
     use test_log::test;
-    use tokio::sync::OnceCell;
 
     use super::*;
-
-    static Q: OnceCell<XMLQuery> = OnceCell::const_new();
-    async fn setup() -> &'static XMLQuery {
-        Q.get_or_init(|| async {
-            let path: &str = &format!(
-                "{}/tests/db/xml/complex_sample.gnucash",
-                env!("CARGO_MANIFEST_DIR")
-            );
-
-            tracing::debug!("work_dir: {:?}", std::env::current_dir());
-            XMLQuery::new(path).unwrap()
-        })
-        .await
-    }
 
     #[test]
     fn test_try_from_element() {
@@ -247,93 +178,18 @@ mod tests {
             .find(|n| n.has_tag_name("account"))
             .unwrap();
 
-        let account = Account::try_from(n).unwrap();
+        let account = AccountRow::try_from(n).unwrap();
 
         assert_eq!(account.guid, "fcd795021c976ba75621ec39e75f6214");
         assert_eq!(account.name, "Asset");
         assert_eq!(account.account_type, "ASSET");
-        assert_eq!(account.commodity_guid.as_ref().unwrap(), "CURRENCY::EUR");
+        assert_eq!(account.commodity_guid, "CURRENCY::EUR");
         assert_eq!(account.commodity_scu, 100);
-        assert_eq!(account.non_std_scu, 0);
-        assert_eq!(
-            account.parent_guid.as_ref().unwrap(),
-            "00622dda21937b29e494179de5013f82"
-        );
-        assert_eq!(account.code, None);
-        assert_eq!(account.description, None);
+        assert!(!account.non_std_scu);
+        assert_eq!(account.parent_guid, "00622dda21937b29e494179de5013f82");
+        assert_eq!(account.code, "");
+        assert_eq!(account.description, "");
         assert_eq!(account.hidden, false);
         assert_eq!(account.placeholder, true);
-    }
-
-    #[test(tokio::test)]
-    async fn test_account() {
-        let query = setup().await;
-        let result = query
-            .guid("fcd795021c976ba75621ec39e75f6214")
-            .await
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(result.guid(), "fcd795021c976ba75621ec39e75f6214");
-        assert_eq!(result.name(), "Asset");
-        assert_eq!(result.account_type(), "ASSET");
-        assert_eq!(result.commodity_guid(), "CURRENCY::EUR");
-        assert_eq!(result.commodity_scu(), 100);
-        assert_eq!(result.non_std_scu(), false);
-        assert_eq!(result.parent_guid(), "00622dda21937b29e494179de5013f82");
-        assert_eq!(result.code(), "");
-        assert_eq!(result.description(), "");
-        assert_eq!(result.hidden(), false);
-        assert_eq!(result.placeholder(), true);
-    }
-
-    #[test(tokio::test)]
-    async fn test_all() {
-        let query = setup().await;
-        let result = query.all().await.unwrap();
-        assert_eq!(result.len(), 20);
-    }
-
-    #[test(tokio::test)]
-    async fn test_guid() {
-        let query = setup().await;
-        let result = query
-            .guid("fcd795021c976ba75621ec39e75f6214")
-            .await
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(result.name, "Asset");
-    }
-
-    #[test(tokio::test)]
-    async fn test_commodity_guid() {
-        let query = setup().await;
-        let result = query.commodity("CURRENCY::EUR").await.unwrap();
-        assert_eq!(result.len(), 14);
-    }
-
-    #[test(tokio::test)]
-    async fn test_parent_guid() {
-        let query = setup().await;
-        let result = query
-            .parent("fcd795021c976ba75621ec39e75f6214")
-            .await
-            .unwrap();
-        assert_eq!(result.len(), 3);
-    }
-
-    #[test(tokio::test)]
-    async fn test_name() {
-        let query = setup().await;
-        let result = query.name("Asset").await.unwrap();
-        assert_eq!(result[0].guid, "fcd795021c976ba75621ec39e75f6214");
-    }
-
-    #[test(tokio::test)]
-    async fn test_contains_name_ignore_case() {
-        let query = setup().await;
-        let result = query.contains_name_ignore_case("AS").await.unwrap();
-        assert_eq!(result.len(), 3);
     }
 }

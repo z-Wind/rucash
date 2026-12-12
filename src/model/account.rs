@@ -6,7 +6,8 @@ use super::{required, wrap_all};
 use crate::Book;
 use crate::error::Error;
 use crate::model::{Commodity, Split};
-use crate::query::{AccountQ, AccountT, CommodityQ, Query, SplitQ};
+use crate::query::row::AccountRow;
+use crate::query::{AccountQ, CommodityQ, Query, SplitQ};
 
 #[derive(Clone, Debug)]
 pub struct Account<Q>
@@ -32,28 +33,28 @@ impl<Q> Account<Q>
 where
     Q: Query,
 {
-    pub(crate) fn from_with_query<T: AccountT>(item: &T, query: Arc<Q>) -> Self {
+    pub(crate) fn from_row(row: AccountRow, query: Arc<Q>) -> Self {
         Self {
             query,
 
-            guid: item.guid().to_string(),
-            name: item.name().to_string(),
-            r#type: item.account_type().to_string(),
-            commodity_guid: item.commodity_guid().to_string(),
-            commodity_scu: item.commodity_scu(),
-            non_std_scu: item.non_std_scu(),
-            parent_guid: item.parent_guid().to_string(),
-            code: item.code().to_string(),
-            description: item.description().to_string(),
-            hidden: item.hidden(),
-            placeholder: item.placeholder(),
+            guid: row.guid,
+            name: row.name,
+            r#type: row.account_type,
+            commodity_guid: row.commodity_guid,
+            commodity_scu: row.commodity_scu,
+            non_std_scu: row.non_std_scu,
+            parent_guid: row.parent_guid,
+            code: row.code,
+            description: row.description,
+            hidden: row.hidden,
+            placeholder: row.placeholder,
         }
     }
 
     #[instrument(skip(self), fields(account_guid = %self.guid, account_name = %self.name))]
     pub async fn splits(&self) -> Result<Vec<Split<Q>>, Error> {
         let items = SplitQ::account(&*self.query, &self.guid).await?;
-        Ok(wrap_all(&items, &self.query, Split::from_with_query))
+        Ok(wrap_all(items, &self.query, Split::from_row))
     }
 
     /// The parent account, or `None` for a top-level account (or a dangling parent).
@@ -66,20 +67,20 @@ where
         if item.is_none() {
             tracing::warn!("parent account not found");
         }
-        Ok(item.map(|a| Account::from_with_query(&a, self.query.clone())))
+        Ok(item.map(|a| Account::from_row(a, self.query.clone())))
     }
 
     #[instrument(skip(self), fields(account_guid = %self.guid))]
     pub async fn children(&self) -> Result<Vec<Account<Q>>, Error> {
         let items = AccountQ::parent(&*self.query, &self.guid).await?;
-        Ok(wrap_all(&items, &self.query, Account::from_with_query))
+        Ok(wrap_all(items, &self.query, Account::from_row))
     }
 
     #[instrument(skip(self), fields(commodity_guid = %self.commodity_guid))]
     pub async fn commodity(&self) -> Result<Commodity<Q>, Error> {
         let guid = &self.commodity_guid;
         let item = required("Commodity", guid, CommodityQ::guid(&*self.query, guid)).await?;
-        Ok(Commodity::from_with_query(&item, self.query.clone()))
+        Ok(Commodity::from_row(item, self.query.clone()))
     }
 
     /// Balance of this account and all its descendants, in this account's commodity.
@@ -169,19 +170,19 @@ mod tests {
 
     async fn from_with_query<Q: Query>(q: Q, _: &Fixture) {
         let item = AccountQ::guid(&q, ASSET).await.unwrap().unwrap();
-        let a = Account::from_with_query(&item, Arc::new(q));
+        let a = Account::from_row(item.clone(), Arc::new(q));
 
-        assert_eq!(a.guid, item.guid());
-        assert_eq!(a.name, item.name());
-        assert_eq!(a.r#type, item.account_type());
-        assert_eq!(a.commodity_guid, item.commodity_guid());
-        assert_eq!(a.commodity_scu, item.commodity_scu());
-        assert_eq!(a.non_std_scu, item.non_std_scu());
-        assert_eq!(a.parent_guid, item.parent_guid());
-        assert_eq!(a.code, item.code());
-        assert_eq!(a.description, item.description());
-        assert_eq!(a.hidden, item.hidden());
-        assert_eq!(a.placeholder, item.placeholder());
+        assert_eq!(a.guid, item.guid);
+        assert_eq!(a.name, item.name);
+        assert_eq!(a.r#type, item.account_type);
+        assert_eq!(a.commodity_guid, item.commodity_guid);
+        assert_eq!(a.commodity_scu, item.commodity_scu);
+        assert_eq!(a.non_std_scu, item.non_std_scu);
+        assert_eq!(a.parent_guid, item.parent_guid);
+        assert_eq!(a.code, item.code);
+        assert_eq!(a.description, item.description);
+        assert_eq!(a.hidden, item.hidden);
+        assert_eq!(a.placeholder, item.placeholder);
     }
 
     async fn relations<Q: Query>(q: Q, _: &Fixture) {

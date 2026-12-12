@@ -5,113 +5,60 @@ use tracing::instrument;
 
 use crate::error::Error;
 use crate::query::mysql::MySQLQuery;
-use crate::query::{AccountQ, AccountT, filter_name_contains_ignore_case};
-
-#[allow(clippy::struct_field_names)]
-#[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Hash, sqlx::FromRow)]
-pub struct Account {
-    pub(crate) guid: String,
-    pub(crate) name: String,
-    pub(crate) account_type: String,
-    pub(crate) commodity_guid: Option<String>,
-    pub(crate) commodity_scu: i64,
-    pub(crate) non_std_scu: i64,
-    pub(crate) parent_guid: Option<String>,
-    pub(crate) code: Option<String>,
-    pub(crate) description: Option<String>,
-    pub(crate) hidden: Option<i32>,
-    pub(crate) placeholder: Option<i32>,
-}
-
-impl AccountT for Account {
-    fn guid(&self) -> &str {
-        &self.guid
-    }
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn account_type(&self) -> &str {
-        &self.account_type
-    }
-    fn commodity_guid(&self) -> &str {
-        self.commodity_guid.as_deref().unwrap_or_default()
-    }
-    fn commodity_scu(&self) -> i64 {
-        self.commodity_scu
-    }
-    fn non_std_scu(&self) -> bool {
-        self.non_std_scu != 0
-    }
-    fn parent_guid(&self) -> &str {
-        self.parent_guid.as_deref().unwrap_or_default()
-    }
-    fn code(&self) -> &str {
-        self.code.as_deref().unwrap_or_default()
-    }
-    fn description(&self) -> &str {
-        self.description.as_deref().unwrap_or_default()
-    }
-    fn hidden(&self) -> bool {
-        self.hidden.is_some_and(|x| x != 0)
-    }
-    fn placeholder(&self) -> bool {
-        self.placeholder.is_some_and(|x| x != 0)
-    }
-}
+use crate::query::row::AccountRow;
+use crate::query::{AccountQ, filter_name_contains_ignore_case};
 
 const SEL: &str = r"
-SELECT 
-guid, 
+SELECT
+guid,
 name,
 account_type,
-commodity_guid,
+COALESCE(commodity_guid, '') AS commodity_guid,
 commodity_scu,
-non_std_scu,
-parent_guid,
-code,
-description,
-hidden,
-placeholder
+non_std_scu <> 0 AS non_std_scu,
+COALESCE(parent_guid, '') AS parent_guid,
+COALESCE(code, '') AS code,
+COALESCE(description, '') AS description,
+COALESCE(hidden, 0) <> 0 AS hidden,
+COALESCE(placeholder, 0) <> 0 AS placeholder
 FROM accounts
 ";
 
 impl AccountQ for MySQLQuery {
-    type Item = Account;
-
     #[instrument(skip(self))]
-    async fn all(&self) -> Result<Vec<Self::Item>, Error> {
+    async fn all(&self) -> Result<Vec<AccountRow>, Error> {
         tracing::debug!("fetching all accounts from mysql");
         self.fetch_all(SEL.to_string(), &[]).await
     }
 
     #[instrument(skip(self))]
-    async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
+    async fn guid(&self, guid: &str) -> Result<Option<AccountRow>, Error> {
         tracing::debug!("fetching account by guid from mysql");
         self.fetch_optional(format!("{SEL}\nWHERE guid = ?"), &[guid])
             .await
     }
 
     #[instrument(skip(self))]
-    async fn commodity(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
+    async fn commodity(&self, guid: &str) -> Result<Vec<AccountRow>, Error> {
         tracing::debug!("fetching accounts by commodity_guid from mysql");
         self.fetch_all(format!("{SEL}\nWHERE commodity_guid = ?"), &[guid])
             .await
     }
 
     #[instrument(skip(self))]
-    async fn parent(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
+    async fn parent(&self, guid: &str) -> Result<Vec<AccountRow>, Error> {
         tracing::debug!("fetching accounts by parent_guid from mysql");
         self.fetch_all(format!("{SEL}\nWHERE parent_guid = ?"), &[guid])
             .await
     }
 
-    async fn name(&self, name: &str) -> Result<Vec<Self::Item>, Error> {
+    async fn name(&self, name: &str) -> Result<Vec<AccountRow>, Error> {
         self.fetch_all(format!("{SEL}\nWHERE name = ?"), &[name])
             .await
     }
 
     #[instrument(skip(self))]
-    async fn contains_name_ignore_case(&self, name: &str) -> Result<Vec<Self::Item>, Error> {
+    async fn contains_name_ignore_case(&self, name: &str) -> Result<Vec<AccountRow>, Error> {
         // Filtered in Rust rather than with LIKE so every backend matches the same way.
         let accounts = AccountQ::all(self).await?;
         Ok(filter_name_contains_ignore_case(accounts, name))
@@ -120,19 +67,14 @@ impl AccountQ for MySQLQuery {
 
 #[cfg(test)]
 mod tests {
-    use test_log::test;
-
-    use pretty_assertions::assert_eq;
-    use tokio::sync::OnceCell;
-
+    #[allow(unused_imports)]
     use super::*;
 
     #[cfg(feature = "schema")]
     // test schemas on compile time
     #[allow(dead_code)]
     fn test_account_schemas() {
-        let _ = sqlx::query_as!(
-            Account,
+        let _ = sqlx::query!(
             r"
     			SELECT
     			guid,
@@ -149,91 +91,5 @@ mod tests {
     			FROM accounts
     			"
         );
-    }
-
-    static Q: OnceCell<MySQLQuery> = OnceCell::const_new();
-    async fn setup() -> &'static MySQLQuery {
-        Q.get_or_init(|| async {
-            let uri: &str = "mysql://user:secret@localhost/complex_sample.gnucash";
-
-            tracing::debug!("work_dir: {:?}", std::env::current_dir());
-            MySQLQuery::new(&format!("{uri}?mode=ro")).await.unwrap()
-        })
-        .await
-    }
-
-    #[test(tokio::test)]
-    async fn test_account() {
-        let query = setup().await;
-        let result = query
-            .guid("fcd795021c976ba75621ec39e75f6214")
-            .await
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(result.guid(), "fcd795021c976ba75621ec39e75f6214");
-        assert_eq!(result.name(), "Asset");
-        assert_eq!(result.account_type(), "ASSET");
-        assert_eq!(result.commodity_guid(), "346629655191dcf59a7e2c2a85b70f69");
-        assert_eq!(result.commodity_scu(), 100);
-        assert_eq!(result.non_std_scu(), false);
-        assert_eq!(result.parent_guid(), "00622dda21937b29e494179de5013f82");
-        assert_eq!(result.code(), "");
-        assert_eq!(result.description(), "");
-        assert_eq!(result.hidden(), false);
-        assert_eq!(result.placeholder(), true);
-    }
-
-    #[test(tokio::test)]
-    async fn test_all() {
-        let query = setup().await;
-        let result = query.all().await.unwrap();
-        assert_eq!(result.len(), 21);
-    }
-
-    #[test(tokio::test)]
-    async fn test_guid() {
-        let query = setup().await;
-        let result = query
-            .guid("fcd795021c976ba75621ec39e75f6214")
-            .await
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(result.name, "Asset");
-    }
-
-    #[test(tokio::test)]
-    async fn test_commodity_guid() {
-        let query = setup().await;
-        let result = query
-            .commodity("346629655191dcf59a7e2c2a85b70f69")
-            .await
-            .unwrap();
-        assert_eq!(result.len(), 14);
-    }
-
-    #[test(tokio::test)]
-    async fn test_parent_guid() {
-        let query = setup().await;
-        let result = query
-            .parent("fcd795021c976ba75621ec39e75f6214")
-            .await
-            .unwrap();
-        assert_eq!(result.len(), 3);
-    }
-
-    #[test(tokio::test)]
-    async fn test_name() {
-        let query = setup().await;
-        let result = query.name("Asset").await.unwrap();
-        assert_eq!(result[0].guid, "fcd795021c976ba75621ec39e75f6214");
-    }
-
-    #[test(tokio::test)]
-    async fn test_contains_name_ignore_case() {
-        let query = setup().await;
-        let result = query.contains_name_ignore_case("AS").await.unwrap();
-        assert_eq!(result.len(), 3);
     }
 }

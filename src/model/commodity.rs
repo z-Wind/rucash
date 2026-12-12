@@ -6,7 +6,8 @@ use super::wrap_all;
 use crate::book::Book;
 use crate::error::Error;
 use crate::model::{Account, Price, Transaction};
-use crate::query::{AccountQ, CommodityT, PriceQ, Query, TransactionQ};
+use crate::query::row::CommodityRow;
+use crate::query::{AccountQ, PriceQ, Query, TransactionQ};
 
 #[derive(Clone, Debug)]
 pub struct Commodity<Q>
@@ -30,50 +31,50 @@ impl<Q> Commodity<Q>
 where
     Q: Query,
 {
-    pub(crate) fn from_with_query<T: CommodityT>(item: &T, query: Arc<Q>) -> Self {
+    pub(crate) fn from_row(row: CommodityRow, query: Arc<Q>) -> Self {
         Self {
             query,
 
-            guid: item.guid().to_string(),
-            namespace: item.namespace().to_string(),
-            mnemonic: item.mnemonic().to_string(),
-            fullname: item.fullname().to_string(),
-            cusip: item.cusip().to_string(),
-            fraction: item.fraction(),
-            quote_flag: item.quote_flag(),
-            quote_source: item.quote_source().to_string(),
-            quote_tz: item.quote_tz().to_string(),
+            guid: row.guid,
+            namespace: row.namespace,
+            mnemonic: row.mnemonic,
+            fullname: row.fullname,
+            cusip: row.cusip,
+            fraction: row.fraction,
+            quote_flag: row.quote_flag,
+            quote_source: row.quote_source,
+            quote_tz: row.quote_tz,
         }
     }
 
     #[instrument(skip(self), fields(commodity_guid = %self.guid, commodity_mnemonic = %self.mnemonic))]
     pub async fn accounts(&self) -> Result<Vec<Account<Q>>, Error> {
         let items = AccountQ::commodity(&*self.query, &self.guid).await?;
-        Ok(wrap_all(&items, &self.query, Account::from_with_query))
+        Ok(wrap_all(items, &self.query, Account::from_row))
     }
 
     #[instrument(skip(self), fields(commodity_guid = %self.guid, commodity_mnemonic = %self.mnemonic))]
     pub async fn transactions(&self) -> Result<Vec<Transaction<Q>>, Error> {
         let items = TransactionQ::currency(&*self.query, &self.guid).await?;
-        Ok(wrap_all(&items, &self.query, Transaction::from_with_query))
+        Ok(wrap_all(items, &self.query, Transaction::from_row))
     }
 
     #[instrument(skip(self), fields(commodity_guid = %self.guid))]
     pub async fn as_commodity_prices(&self) -> Result<Vec<Price<Q>>, Error> {
         let items = PriceQ::commodity(&*self.query, &self.guid).await?;
-        Ok(wrap_all(&items, &self.query, Price::from_with_query))
+        Ok(wrap_all(items, &self.query, Price::from_row))
     }
 
     #[instrument(skip(self), fields(commodity_guid = %self.guid))]
     pub async fn as_currency_prices(&self) -> Result<Vec<Price<Q>>, Error> {
         let items = PriceQ::currency(&*self.query, &self.guid).await?;
-        Ok(wrap_all(&items, &self.query, Price::from_with_query))
+        Ok(wrap_all(items, &self.query, Price::from_row))
     }
 
     #[instrument(skip(self), fields(commodity_guid = %self.guid))]
     pub async fn as_commodity_or_currency_prices(&self) -> Result<Vec<Price<Q>>, Error> {
         let items = PriceQ::commodity_or_currency(&*self.query, &self.guid).await?;
-        Ok(wrap_all(&items, &self.query, Price::from_with_query))
+        Ok(wrap_all(items, &self.query, Price::from_row))
     }
 
     /// How much `currency` one unit of this commodity sells for.
@@ -112,17 +113,17 @@ mod tests {
 
     async fn from_with_query<Q: Query>(q: Q, f: &Fixture) {
         let item = CommodityQ::guid(&q, f.eur).await.unwrap().unwrap();
-        let c = Commodity::from_with_query(&item, Arc::new(q));
+        let c = Commodity::from_row(item.clone(), Arc::new(q));
 
-        assert_eq!(c.guid, item.guid());
-        assert_eq!(c.namespace, item.namespace());
-        assert_eq!(c.mnemonic, item.mnemonic());
-        assert_eq!(c.fullname, item.fullname());
-        assert_eq!(c.cusip, item.cusip());
-        assert_eq!(c.fraction, item.fraction());
-        assert_eq!(c.quote_flag, item.quote_flag());
-        assert_eq!(c.quote_source, item.quote_source());
-        assert_eq!(c.quote_tz, item.quote_tz());
+        assert_eq!(c.guid, item.guid);
+        assert_eq!(c.namespace, item.namespace);
+        assert_eq!(c.mnemonic, item.mnemonic);
+        assert_eq!(c.fullname, item.fullname);
+        assert_eq!(c.cusip, item.cusip);
+        assert_eq!(c.fraction, item.fraction);
+        assert_eq!(c.quote_flag, item.quote_flag);
+        assert_eq!(c.quote_source, item.quote_source);
+        assert_eq!(c.quote_tz, item.quote_tz);
     }
 
     async fn relations<Q: Query>(q: Q, f: &Fixture) {

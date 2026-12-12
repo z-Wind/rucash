@@ -1,51 +1,12 @@
 // ref: https://piecash.readthedocs.io/en/master/object_model.html
 // ref: https://wiki.gnucash.org/wiki/SQL
 
-use chrono::NaiveDateTime;
-use std::num::NonZeroI64;
 use tracing::instrument;
 
 use crate::error::Error;
+use crate::query::PriceQ;
 use crate::query::mysql::MySQLQuery;
-use crate::query::{PriceQ, PriceT};
-
-#[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Hash, sqlx::FromRow)]
-pub struct Price {
-    pub guid: String,
-    pub commodity_guid: String,
-    pub currency_guid: String,
-    pub date: NaiveDateTime,
-    pub source: Option<String>,
-    pub r#type: Option<String>,
-    pub value_num: i64,
-    #[sqlx(try_from = "i64")]
-    pub value_denom: NonZeroI64,
-}
-
-impl PriceT for Price {
-    fn guid(&self) -> &str {
-        &self.guid
-    }
-    fn commodity_guid(&self) -> &str {
-        &self.commodity_guid
-    }
-    fn currency_guid(&self) -> &str {
-        &self.currency_guid
-    }
-    fn datetime(&self) -> NaiveDateTime {
-        self.date
-    }
-    fn source(&self) -> &str {
-        self.source.as_deref().unwrap_or_default()
-    }
-    fn r#type(&self) -> &str {
-        self.r#type.as_deref().unwrap_or_default()
-    }
-
-    fn value(&self) -> crate::Num {
-        crate::query::fraction(self.value_num, self.value_denom)
-    }
-}
+use crate::query::row::PriceRow;
 
 const SEL: &str = r"
 SELECT
@@ -53,41 +14,39 @@ guid,
 commodity_guid,
 currency_guid,
 date,
-source,
-type,
+COALESCE(source, '') AS source,
+COALESCE(type, '') AS type,
 value_num,
 value_denom
 FROM prices
 ";
 
 impl PriceQ for MySQLQuery {
-    type Item = Price;
-
     #[instrument(skip(self))]
-    async fn all(&self) -> Result<Vec<Self::Item>, Error> {
+    async fn all(&self) -> Result<Vec<PriceRow>, Error> {
         tracing::debug!("fetching all prices from mysql");
         self.fetch_all(SEL.to_string(), &[]).await
     }
     #[instrument(skip(self))]
-    async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
+    async fn guid(&self, guid: &str) -> Result<Option<PriceRow>, Error> {
         tracing::debug!("fetching price by guid from mysql");
         self.fetch_optional(format!("{SEL}\nWHERE guid = ?"), &[guid])
             .await
     }
     #[instrument(skip(self))]
-    async fn commodity(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
+    async fn commodity(&self, guid: &str) -> Result<Vec<PriceRow>, Error> {
         tracing::debug!("fetching prices by commodity_guid from mysql");
         self.fetch_all(format!("{SEL}\nWHERE commodity_guid = ?"), &[guid])
             .await
     }
     #[instrument(skip(self))]
-    async fn currency(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
+    async fn currency(&self, guid: &str) -> Result<Vec<PriceRow>, Error> {
         tracing::debug!("fetching prices by currency_guid from mysql");
         self.fetch_all(format!("{SEL}\nWHERE currency_guid = ?"), &[guid])
             .await
     }
     #[instrument(skip(self))]
-    async fn commodity_or_currency(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
+    async fn commodity_or_currency(&self, guid: &str) -> Result<Vec<PriceRow>, Error> {
         tracing::debug!("fetching prices by commodity or currency guid from mysql");
         self.fetch_all(
             format!("{SEL}\nWHERE commodity_guid = ? OR currency_guid = ?"),
@@ -99,15 +58,24 @@ impl PriceQ for MySQLQuery {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(not(feature = "decimal"))]
-    use float_cmp::assert_approx_eq;
+    #[cfg(feature = "schema")]
+    use chrono::NaiveDateTime;
     use pretty_assertions::assert_eq;
     use test_log::test;
     use tokio::sync::OnceCell;
 
     use super::*;
-    #[cfg(feature = "decimal")]
-    use rust_decimal::Decimal;
+
+    static Q: OnceCell<MySQLQuery> = OnceCell::const_new();
+    async fn setup() -> &'static MySQLQuery {
+        Q.get_or_init(|| async {
+            let uri: &str = "mysql://user:secret@localhost/complex_sample.gnucash";
+
+            tracing::debug!("work_dir: {:?}", std::env::current_dir());
+            MySQLQuery::new(&format!("{uri}?mode=ro")).await.unwrap()
+        })
+        .await
+    }
 
     #[cfg(feature = "schema")]
     // test schemas on compile time
@@ -136,10 +104,10 @@ mod tests {
     async fn test_zero_denominator_is_rejected() {
         let query = setup().await;
         let fetch = |denom: i64| {
-            sqlx::query_as::<_, Price>(
+            sqlx::query_as::<_, PriceRow>(
                 r"SELECT 'g' AS guid, 'c' AS commodity_guid, 'cur' AS currency_guid,
                 CAST('2024-01-01 00:00:00' AS DATETIME) AS date,
-                CAST(NULL AS CHAR) AS source, CAST(NULL AS CHAR) AS type,
+                '' AS source, '' AS type,
                 CAST(3 AS SIGNED) AS value_num, CAST(? AS SIGNED) AS value_denom",
             )
             .bind(denom)
@@ -151,100 +119,5 @@ mod tests {
             fetch(0).await,
             Err(sqlx::Error::ColumnDecode { .. })
         ));
-    }
-
-    static Q: OnceCell<MySQLQuery> = OnceCell::const_new();
-    async fn setup() -> &'static MySQLQuery {
-        Q.get_or_init(|| async {
-            let uri: &str = "mysql://user:secret@localhost/complex_sample.gnucash";
-
-            tracing::debug!("work_dir: {:?}", std::env::current_dir());
-            MySQLQuery::new(&format!("{uri}?mode=ro")).await.unwrap()
-        })
-        .await
-    }
-
-    #[test(tokio::test)]
-    async fn test_price() {
-        let query = setup().await;
-        let result = query
-            .guid("0d6684f44fb018e882de76094ed9c433")
-            .await
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(result.guid(), "0d6684f44fb018e882de76094ed9c433");
-        assert_eq!(result.commodity_guid(), "d821d6776fde9f7c2d01b67876406fd3");
-        assert_eq!(result.currency_guid(), "5f586908098232e67edb1371408bfaa8");
-        assert_eq!(
-            result.datetime(),
-            NaiveDateTime::parse_from_str("2018-02-20 23:00:00", "%Y-%m-%d %H:%M:%S").unwrap()
-        );
-        assert_eq!(result.source(), "user:price-editor");
-        assert_eq!(result.r#type(), "unknown");
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, result.value(), 1.5);
-        #[cfg(feature = "decimal")]
-        assert_eq!(result.value(), Decimal::new(15, 1));
-    }
-
-    #[test(tokio::test)]
-    async fn test_all() {
-        let query = setup().await;
-        let result = query.all().await.unwrap();
-        assert_eq!(result.len(), 5);
-    }
-
-    #[test(tokio::test)]
-    async fn test_guid() {
-        let query = setup().await;
-        let result = query
-            .guid("0d6684f44fb018e882de76094ed9c433")
-            .await
-            .unwrap()
-            .unwrap();
-
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, result.value(), 1.5);
-        #[cfg(feature = "decimal")]
-        assert_eq!(result.value(), Decimal::new(15, 1));
-    }
-
-    #[test(tokio::test)]
-    async fn test_commodity_guid() {
-        let query = setup().await;
-        let result = query
-            .commodity("d821d6776fde9f7c2d01b67876406fd3")
-            .await
-            .unwrap();
-
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, result[0].value(), 1.5);
-        #[cfg(feature = "decimal")]
-        assert_eq!(result[0].value(), Decimal::new(15, 1));
-    }
-
-    #[test(tokio::test)]
-    async fn test_currency_guid() {
-        let query = setup().await;
-        let result = query
-            .currency("5f586908098232e67edb1371408bfaa8")
-            .await
-            .unwrap();
-
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, result[0].value(), 1.5);
-        #[cfg(feature = "decimal")]
-        assert_eq!(result[0].value(), Decimal::new(15, 1));
-    }
-
-    #[test(tokio::test)]
-    async fn test_commodity_or_currency_guid() {
-        let query = setup().await;
-        let result = query
-            .commodity_or_currency("5f586908098232e67edb1371408bfaa8")
-            .await
-            .unwrap();
-        assert_eq!(result.len(), 4);
     }
 }

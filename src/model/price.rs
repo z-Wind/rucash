@@ -5,7 +5,8 @@ use tracing::instrument;
 use super::required;
 use crate::error::Error;
 use crate::model::Commodity;
-use crate::query::{CommodityQ, PriceT, Query};
+use crate::query::row::PriceRow;
+use crate::query::{CommodityQ, Query, fraction};
 
 #[derive(Clone, Debug)]
 pub struct Price<Q>
@@ -27,17 +28,17 @@ impl<Q> Price<Q>
 where
     Q: Query,
 {
-    pub(crate) fn from_with_query<T: PriceT>(item: &T, query: Arc<Q>) -> Self {
+    pub(crate) fn from_row(row: PriceRow, query: Arc<Q>) -> Self {
         Self {
             query,
 
-            guid: item.guid().to_string(),
-            commodity_guid: item.commodity_guid().to_string(),
-            currency_guid: item.currency_guid().to_string(),
-            datetime: item.datetime(),
-            source: item.source().to_string(),
-            r#type: item.r#type().to_string(),
-            value: item.value(),
+            guid: row.guid,
+            commodity_guid: row.commodity_guid,
+            currency_guid: row.currency_guid,
+            datetime: row.date,
+            source: row.source,
+            r#type: row.r#type,
+            value: fraction(row.value_num, row.value_denom),
         }
     }
 
@@ -45,14 +46,14 @@ where
     pub async fn commodity(&self) -> Result<Commodity<Q>, Error> {
         let guid = &self.commodity_guid;
         let item = required("Commodity", guid, CommodityQ::guid(&*self.query, guid)).await?;
-        Ok(Commodity::from_with_query(&item, self.query.clone()))
+        Ok(Commodity::from_row(item, self.query.clone()))
     }
 
     #[instrument(skip(self), fields(price_guid = %self.guid, currency_guid = %self.currency_guid))]
     pub async fn currency(&self) -> Result<Commodity<Q>, Error> {
         let guid = &self.currency_guid;
         let item = required("Commodity", guid, CommodityQ::guid(&*self.query, guid)).await?;
-        Ok(Commodity::from_with_query(&item, self.query.clone()))
+        Ok(Commodity::from_row(item, self.query.clone()))
     }
 }
 
@@ -65,14 +66,14 @@ mod tests {
 
     async fn from_with_query<Q: Query>(q: Q, _: &Fixture) {
         let item = PriceQ::guid(&q, PRICE).await.unwrap().unwrap();
-        let p = Price::from_with_query(&item, Arc::new(q));
+        let p = Price::from_row(item.clone(), Arc::new(q));
 
-        assert_eq!(p.guid, item.guid());
-        assert_eq!(p.commodity_guid, item.commodity_guid());
-        assert_eq!(p.currency_guid, item.currency_guid());
-        assert_eq!(p.datetime, item.datetime());
-        assert_eq!(p.source, item.source());
-        assert_eq!(p.r#type, item.r#type());
+        assert_eq!(p.guid, item.guid);
+        assert_eq!(p.commodity_guid, item.commodity_guid);
+        assert_eq!(p.currency_guid, item.currency_guid);
+        assert_eq!(p.datetime, item.date);
+        assert_eq!(p.source, item.source);
+        assert_eq!(p.r#type, item.r#type);
         assert_num(p.value, "1.5");
     }
 

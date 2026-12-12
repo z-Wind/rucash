@@ -1,43 +1,12 @@
 // ref: https://piecash.readthedocs.io/en/master/object_model.html
 // ref: https://wiki.gnucash.org/wiki/SQL
 
-use chrono::NaiveDateTime;
 use tracing::instrument;
 
 use crate::error::Error;
+use crate::query::TransactionQ;
 use crate::query::mysql::MySQLQuery;
-use crate::query::{TransactionQ, TransactionT};
-
-#[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Hash, sqlx::FromRow)]
-pub struct Transaction {
-    pub guid: String,
-    pub currency_guid: String,
-    pub num: String,
-    pub post_date: NaiveDateTime,
-    pub enter_date: NaiveDateTime,
-    pub description: Option<String>,
-}
-
-impl TransactionT for Transaction {
-    fn guid(&self) -> &str {
-        &self.guid
-    }
-    fn currency_guid(&self) -> &str {
-        &self.currency_guid
-    }
-    fn num(&self) -> &str {
-        &self.num
-    }
-    fn post_datetime(&self) -> NaiveDateTime {
-        self.post_date
-    }
-    fn enter_datetime(&self) -> NaiveDateTime {
-        self.enter_date
-    }
-    fn description(&self) -> &str {
-        self.description.as_deref().unwrap_or_default()
-    }
-}
+use crate::query::row::TransactionRow;
 
 const SEL: &str = r"
 SELECT
@@ -46,28 +15,26 @@ currency_guid,
 num,
 post_date,
 enter_date,
-description
+COALESCE(description, '') AS description
 FROM transactions
 ";
 
 impl TransactionQ for MySQLQuery {
-    type Item = Transaction;
-
     #[instrument(skip(self))]
-    async fn all(&self) -> Result<Vec<Self::Item>, Error> {
+    async fn all(&self) -> Result<Vec<TransactionRow>, Error> {
         tracing::debug!("fetching all transactions from mysql");
         self.fetch_all(SEL.to_string(), &[]).await
     }
 
     #[instrument(skip(self))]
-    async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
+    async fn guid(&self, guid: &str) -> Result<Option<TransactionRow>, Error> {
         tracing::debug!("fetching transaction by guid from mysql");
         self.fetch_optional(format!("{SEL}\nWHERE guid = ?"), &[guid])
             .await
     }
 
     #[instrument(skip(self))]
-    async fn currency(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
+    async fn currency(&self, guid: &str) -> Result<Vec<TransactionRow>, Error> {
         tracing::debug!("fetching transactions by currency_guid from mysql");
         self.fetch_all(format!("{SEL}\nWHERE currency_guid = ?"), &[guid])
             .await
@@ -76,18 +43,16 @@ impl TransactionQ for MySQLQuery {
 
 #[cfg(test)]
 mod tests {
-    use pretty_assertions::assert_eq;
-    use test_log::test;
-    use tokio::sync::OnceCell;
-
+    #[allow(unused_imports)]
     use super::*;
+    #[cfg(feature = "schema")]
+    use chrono::NaiveDateTime;
 
     #[cfg(feature = "schema")]
     // test schemas on compile time
     #[allow(dead_code)]
     fn test_transaction_schemas() {
-        let _ = sqlx::query_as!(
-            Transaction,
+        let _ = sqlx::query!(
             r#"
     			SELECT
     			guid,
@@ -99,77 +64,5 @@ mod tests {
     			FROM transactions
     			"#,
         );
-    }
-
-    static Q: OnceCell<MySQLQuery> = OnceCell::const_new();
-    async fn setup() -> &'static MySQLQuery {
-        Q.get_or_init(|| async {
-            let uri: &str = "mysql://user:secret@localhost/complex_sample.gnucash";
-
-            tracing::debug!("work_dir: {:?}", std::env::current_dir());
-            MySQLQuery::new(&format!("{uri}?mode=ro")).await.unwrap()
-        })
-        .await
-    }
-
-    #[test(tokio::test)]
-    async fn test_transaction() {
-        let query = setup().await;
-        let result = query
-            .guid("6c8876003c4a6026e38e3afb67d6f2b1")
-            .await
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(result.guid(), "6c8876003c4a6026e38e3afb67d6f2b1");
-        assert_eq!(result.currency_guid(), "346629655191dcf59a7e2c2a85b70f69");
-        assert_eq!(result.num(), "");
-        assert_eq!(
-            result.post_datetime(),
-            NaiveDateTime::parse_from_str("2014-12-24 10:59:00", "%Y-%m-%d %H:%M:%S").unwrap()
-        );
-        assert_eq!(
-            result.enter_datetime(),
-            NaiveDateTime::parse_from_str("2014-12-25 10:08:15", "%Y-%m-%d %H:%M:%S").unwrap()
-        );
-        assert_eq!(result.description(), "income 1");
-    }
-
-    #[test(tokio::test)]
-    async fn test_all() {
-        let query = setup().await;
-        let result = query.all().await.unwrap();
-        assert_eq!(result.len(), 11);
-    }
-
-    #[test(tokio::test)]
-    async fn test_by_guid() {
-        let query = setup().await;
-        let result = query
-            .guid("6c8876003c4a6026e38e3afb67d6f2b1")
-            .await
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(
-            result.post_date,
-            NaiveDateTime::parse_from_str("2014-12-24 10:59:00", "%Y-%m-%d %H:%M:%S").unwrap()
-        );
-
-        assert_eq!(
-            result.enter_date,
-            NaiveDateTime::parse_from_str("2014-12-25 10:08:15", "%Y-%m-%d %H:%M:%S").unwrap()
-        );
-    }
-
-    #[test(tokio::test)]
-    async fn test_currency_guid() {
-        let query = setup().await;
-        let result = query
-            .currency("346629655191dcf59a7e2c2a85b70f69")
-            .await
-            .unwrap();
-
-        assert_eq!(result.len(), 11);
     }
 }
