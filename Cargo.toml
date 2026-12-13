@@ -49,7 +49,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 default = []
 schema = []
 sqlx_common = ["sqlx/any", "sqlx/runtime-tokio", "sqlx/macros", "sqlx/chrono"]
-sqlite = ["rusqlite", "r2d2"]
+sqlite = ["rusqlite", "r2d2", "tokio/rt"]
 postgresql = ["sqlx_common", "sqlx/postgres"]
 mysql = ["sqlx_common", "sqlx/mysql"]
 xml = ["roxmltree", "flate2"]

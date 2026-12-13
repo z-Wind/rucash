@@ -21,6 +21,17 @@ value_denom
 FROM prices
 ";
 
+/// The newest price of each (commodity, currency) pair, as one result set.
+fn latest_sql() -> String {
+    format!(
+        "{SEL}JOIN (
+SELECT commodity_guid AS c, currency_guid AS u, MAX(date) AS d
+FROM prices
+GROUP BY commodity_guid, currency_guid
+) AS newest ON commodity_guid = c AND currency_guid = u AND date = d"
+    )
+}
+
 impl PriceQ for PostgreSQLQuery {
     #[instrument(skip(self))]
     async fn all(&self) -> Result<Vec<PriceRow>, Error> {
@@ -53,6 +64,12 @@ impl PriceQ for PostgreSQLQuery {
             &[guid],
         )
         .await
+    }
+
+    #[instrument(skip(self))]
+    async fn latest(&self) -> Result<Vec<PriceRow>, Error> {
+        tracing::debug!("fetching latest prices from postgresql");
+        self.fetch_all(latest_sql(), &[]).await
     }
 }
 

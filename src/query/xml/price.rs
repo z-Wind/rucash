@@ -102,6 +102,16 @@ impl PriceQ for XMLQuery {
         );
         Ok(prices)
     }
+
+    #[instrument(skip(self))]
+    async fn latest(&self) -> Result<Vec<PriceRow>, Error> {
+        Ok(self
+            .cache()?
+            .latest_prices
+            .iter()
+            .map(|p| PriceRow::clone(p))
+            .collect())
+    }
 }
 
 #[cfg(test)]

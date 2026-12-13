@@ -95,10 +95,18 @@ where
         Ok(wrap_all(items, &self.query, Commodity::from_row))
     }
 
+    /// The exchange rates as they are now, for converting many amounts without
+    /// reading the prices again each time.
+    #[instrument(skip(self))]
+    pub async fn exchange_rates(&self) -> Result<Exchange, Error> {
+        Exchange::new(&*self.query).await
+    }
+
     /// Exchange rate from `commodity` to `currency`: `1 commodity = rate currency`.
     ///
-    /// `Ok(None)` if no conversion path exists or the rate overflows. The rate
-    /// is derived from the prices as they are now, so it never goes stale.
+    /// `Ok(None)` if no conversion path exists or the rate overflows. This
+    /// reads the prices on every call; to convert many amounts take one
+    /// [`Self::exchange_rates`] snapshot instead.
     #[instrument(skip(self, commodity, currency), fields(
         commodity_mnemonic = %commodity.mnemonic,
         currency_mnemonic = %currency.mnemonic
@@ -108,9 +116,7 @@ where
         commodity: &Commodity<Q>,
         currency: &Commodity<Q>,
     ) -> Result<Option<crate::Num>, Error> {
-        let rate = Exchange::new(&*self.query)
-            .await?
-            .rate(&commodity.guid, &currency.guid);
+        let rate = self.exchange_rates().await?.rate(commodity, currency);
         if rate.is_none() {
             tracing::warn!("no exchange rate path found");
         }

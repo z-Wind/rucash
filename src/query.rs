@@ -78,6 +78,10 @@ pub trait PriceQ {
         &self,
         guid: &str,
     ) -> impl Future<Output = Result<Vec<PriceRow>, Error>> + Send;
+    /// For each (commodity, currency) pair, its most recent price; several if
+    /// they share that timestamp. A price table can hold a quote for every
+    /// day, so this is what exchange rates are built from.
+    fn latest(&self) -> impl Future<Output = Result<Vec<PriceRow>, Error>> + Send;
 }
 
 pub trait SplitQ {
@@ -313,6 +317,34 @@ mod tests {
         assert_num(fraction(s.quantity_num, s.quantity_denom), "150");
     }
 
+    /// `latest` is each pair's newest price(s): the same rows a full scan finds.
+    async fn latest_prices<Q: Query>(q: Q, _: &Fixture) {
+        let all = PriceQ::all(&q).await.unwrap();
+        let mut expected: Vec<String> = all
+            .iter()
+            .filter(|p| {
+                all.iter()
+                    .filter(|o| {
+                        (&o.commodity_guid, &o.currency_guid)
+                            == (&p.commodity_guid, &p.currency_guid)
+                    })
+                    .all(|o| o.date <= p.date)
+            })
+            .map(|p| p.guid.clone())
+            .collect();
+        let mut latest: Vec<String> = PriceQ::latest(&q)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|p| p.guid)
+            .collect();
+        expected.sort();
+        latest.sort();
+
+        assert!(!latest.is_empty());
+        assert_eq!(latest, expected);
+    }
+
     /// The backend-side totals agree with adding up the splits one by one.
     async fn quantity_sums<Q: Query>(q: Q, _: &Fixture) {
         for account in AccountQ::all(&q).await.unwrap() {
@@ -363,6 +395,7 @@ mod tests {
         price_t,
         split_t,
         quantity_sums,
+        latest_prices,
         transaction_t,
     );
 }

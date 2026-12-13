@@ -174,7 +174,7 @@ impl<Q: Query> Tree<'_, Q> {
             .get_or_try_init(|| Exchange::new(self.query))
             .await?;
         let rate = exchange
-            .rate(own, target)
+            .rate_by_guid(own, target)
             .ok_or_else(|| Error::NoExchangeRate {
                 from: self.mnemonic(own),
                 to: self.mnemonic(target),

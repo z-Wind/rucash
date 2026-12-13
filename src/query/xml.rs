@@ -47,6 +47,22 @@ struct Ledger {
     currency_transactions: HashMap<String, Vec<Arc<TransactionRow>>>,
 }
 
+/// The newest price of each (commodity, currency) pair; ties are all kept.
+fn latest_prices(prices: &HashMap<String, Arc<PriceRow>>) -> Vec<Arc<PriceRow>> {
+    let mut latest: HashMap<(&str, &str), Vec<&Arc<PriceRow>>> = HashMap::new();
+    for price in prices.values() {
+        let group = latest
+            .entry((&price.commodity_guid, &price.currency_guid))
+            .or_default();
+        match group.first().map(|p| p.date) {
+            Some(date) if price.date < date => {}
+            Some(date) if price.date == date => group.push(price),
+            _ => *group = vec![price],
+        }
+    }
+    latest.into_values().flatten().map(Arc::clone).collect()
+}
+
 /// Appends `item` to the group under `key`, allocating the key only for a new
 /// group (`entry(key.to_string())` would allocate it every time).
 fn push_group<T>(map: &mut HashMap<String, Vec<Arc<T>>>, key: &str, item: &Arc<T>) {
@@ -70,6 +86,8 @@ struct XMLCache {
     prices: PriceMap,
     commodity_prices: PricesMap,
     currency_prices: PricesMap,
+    /// The newest price of each (commodity, currency) pair; see [`PriceQ::latest`].
+    latest_prices: Arc<Vec<Arc<PriceRow>>>,
     splits: SplitMap,
     account_splits: SplitsMap,
     transaction_splits: SplitsMap,
@@ -114,6 +132,7 @@ impl XMLQuery {
         let (comm, comm_n) = Self::parse_commodity_map(book)?;
         let (prc, prc_c, prc_cur) = Self::parse_price_map(book)?;
         let txn = Self::parse_transactions(book)?;
+        let latest = latest_prices(&prc);
 
         Ok(XMLCache {
             file_modified_time: mtime,
@@ -126,6 +145,7 @@ impl XMLQuery {
             prices: prc,
             commodity_prices: prc_c,
             currency_prices: prc_cur,
+            latest_prices: Arc::new(latest),
             splits: Arc::new(txn.splits),
             account_splits: Arc::new(txn.account_splits),
             transaction_splits: Arc::new(txn.transaction_splits),
