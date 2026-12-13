@@ -1,12 +1,14 @@
 // ref: https://wiki.gnucash.org/wiki/GnuCash_XML_format
 
 use roxmltree::Node;
+use std::collections::BTreeMap;
+use std::num::NonZeroI64;
 use tracing::instrument;
 
 use super::XMLQuery;
 use crate::error::Error;
 use crate::query::SplitQ;
-use crate::query::row::SplitRow;
+use crate::query::row::{QuantitySumRow, SplitRow};
 
 impl SplitRow {
     pub(super) fn try_from(tx_guid: String, n: Node) -> Result<Self, Error> {
@@ -109,6 +111,22 @@ impl SplitQ for XMLQuery {
     #[instrument(skip(self))]
     async fn transaction(&self, guid: &str) -> Result<Vec<SplitRow>, Error> {
         Ok(super::group(&self.cache()?.transaction_splits, guid))
+    }
+
+    #[instrument(skip(self))]
+    async fn quantity_sums(&self, account_guid: &str) -> Result<Vec<QuantitySumRow>, Error> {
+        let cache = self.cache()?;
+        let mut sums: BTreeMap<NonZeroI64, i64> = BTreeMap::new();
+        for split in cache.account_splits.get(account_guid).into_iter().flatten() {
+            let sum = sums.entry(split.quantity_denom).or_default();
+            *sum = sum
+                .checked_add(split.quantity_num)
+                .ok_or_else(|| Error::Internal("split quantity sum overflows i64".to_string()))?;
+        }
+        Ok(sums
+            .into_iter()
+            .map(|(denom, num)| QuantitySumRow { num, denom })
+            .collect())
     }
 }
 

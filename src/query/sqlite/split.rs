@@ -8,7 +8,7 @@ use super::{SQLiteQuery, text};
 use crate::error::Error;
 use crate::model::ReconcileState;
 use crate::query::SplitQ;
-use crate::query::row::SplitRow;
+use crate::query::row::{QuantitySumRow, SplitRow};
 
 impl rusqlite::types::FromSql for ReconcileState {
     fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
@@ -40,6 +40,17 @@ impl<'a> TryFrom<&'a Row<'a>> for SplitRow {
     }
 }
 
+impl<'a> TryFrom<&'a Row<'a>> for QuantitySumRow {
+    type Error = rusqlite::Error;
+
+    fn try_from(row: &'a Row<'a>) -> Result<Self, Self::Error> {
+        Ok(Self {
+            num: row.get(0)?,
+            denom: row.get(1)?,
+        })
+    }
+}
+
 const SEL: &str = r"
 SELECT
 guid,
@@ -55,6 +66,13 @@ quantity_num,
 quantity_denom,
 lot_guid
 FROM splits
+";
+
+const SUMS: &str = r"
+SELECT SUM(quantity_num), quantity_denom
+FROM splits
+WHERE account_guid = ?1
+GROUP BY quantity_denom
 ";
 
 impl SplitQ for SQLiteQuery {
@@ -79,6 +97,11 @@ impl SplitQ for SQLiteQuery {
     async fn transaction(&self, guid: &str) -> Result<Vec<SplitRow>, Error> {
         self.fetch_all(format!("{SEL}\nWHERE tx_guid = ?1"), &[guid])
             .await
+    }
+
+    #[instrument(skip(self))]
+    async fn quantity_sums(&self, account_guid: &str) -> Result<Vec<QuantitySumRow>, Error> {
+        self.fetch_all(SUMS.to_string(), &[account_guid]).await
     }
 }
 

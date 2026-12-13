@@ -1,13 +1,15 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use tokio::sync::OnceCell;
 use tracing::instrument;
 
 use super::{required, wrap_all};
-use crate::Book;
 use crate::error::Error;
+use crate::exchange::Exchange;
 use crate::model::{Commodity, Split};
-use crate::query::row::AccountRow;
-use crate::query::{AccountQ, CommodityQ, Query, SplitQ};
+use crate::query::row::{AccountRow, CommodityRow};
+use crate::query::{AccountQ, CommodityQ, Query, SplitQ, fraction};
 
 #[derive(Clone, Debug)]
 pub struct Account<Q>
@@ -90,68 +92,108 @@ where
     /// stored in the book. Such an account yields
     /// [`Error::AccountWithoutCommodity`]; use [`Self::balance_in`] to pick the
     /// currency.
-    #[instrument(skip(self, book), fields(account_guid = %self.guid, account_name = %self.name))]
-    pub async fn balance(&self, book: &Book<Q>) -> Result<crate::Num, Error> {
+    #[instrument(skip(self), fields(account_guid = %self.guid, account_name = %self.name))]
+    pub async fn balance(&self) -> Result<crate::Num, Error> {
         if self.commodity_guid.is_empty() {
             return Err(Error::AccountWithoutCommodity {
                 guid: self.guid.clone(),
             });
         }
-        let commodity = self.commodity().await?;
-        self.balance_in(&commodity, book).await
+        self.balance_in(&self.commodity().await?).await
     }
 
     /// Balance of this account and all its descendants, converted into `target`.
-    #[instrument(skip(self, book, target), fields(account_guid = %self.guid, target = %target.mnemonic))]
-    pub async fn balance_in(
-        &self,
-        target: &Commodity<Q>,
-        book: &Book<Q>,
-    ) -> Result<crate::Num, Error> {
-        let own = self.commodity_or(target).await?;
-        self.subtree_balance(&own, target, book).await
-    }
+    ///
+    /// Each subaccount is converted into its parent's commodity on the way up,
+    /// using the prices as they are now.
+    #[instrument(skip(self, target), fields(account_guid = %self.guid, target = %target.mnemonic))]
+    pub async fn balance_in(&self, target: &Commodity<Q>) -> Result<crate::Num, Error> {
+        let query = &*self.query;
+        let mut children: HashMap<String, Vec<AccountRow>> = HashMap::new();
+        for account in AccountQ::all(query).await? {
+            children
+                .entry(account.parent_guid.clone())
+                .or_default()
+                .push(account);
+        }
+        let commodities: HashMap<String, CommodityRow> = CommodityQ::all(query)
+            .await?
+            .into_iter()
+            .map(|c| (c.guid.clone(), c))
+            .collect();
 
-    /// This account's commodity, or `fallback` for an account that has none.
-    async fn commodity_or(&self, fallback: &Commodity<Q>) -> Result<Commodity<Q>, Error> {
-        if self.commodity_guid.is_empty() {
-            Ok(fallback.clone())
+        let tree = Tree {
+            query,
+            children,
+            commodities,
+            exchange: OnceCell::new(),
+        };
+        let own = if self.commodity_guid.is_empty() {
+            &target.guid
         } else {
-            self.commodity().await
-        }
+            &self.commodity_guid
+        };
+        tree.balance(&self.guid, own, &target.guid).await
     }
+}
 
-    /// Balance of this subtree converted into `target`; `own` is this account's commodity.
-    async fn subtree_balance(
-        &self,
-        own: &Commodity<Q>,
-        target: &Commodity<Q>,
-        book: &Book<Q>,
-    ) -> Result<crate::Num, Error> {
-        let mut net: crate::Num = self.splits().await?.iter().map(|s| s.quantity).sum();
+/// The account tree and the data needed to total it up, loaded once per balance.
+struct Tree<'a, Q: Query> {
+    query: &'a Q,
+    children: HashMap<String, Vec<AccountRow>>,
+    commodities: HashMap<String, CommodityRow>,
+    /// Built on first use: a tree in a single commodity never needs it.
+    exchange: OnceCell<Exchange>,
+}
 
-        for child in self.children().await? {
-            let child_commodity = child.commodity_or(own).await?;
-            net += Box::pin(child.subtree_balance(&child_commodity, own, book)).await?;
+impl<Q: Query> Tree<'_, Q> {
+    /// Balance of the subtree at `guid`, whose commodity is `own`, in `target`
+    /// (both commodity guids).
+    async fn balance(&self, guid: &str, own: &str, target: &str) -> Result<crate::Num, Error> {
+        let mut net: crate::Num = SplitQ::quantity_sums(self.query, guid)
+            .await?
+            .into_iter()
+            .map(|s| fraction(s.num, s.denom))
+            .sum();
+
+        for child in self.children.get(guid).into_iter().flatten() {
+            // An account without a commodity (e.g. a placeholder) counts in its parent's.
+            let child_commodity = if child.commodity_guid.is_empty() {
+                own
+            } else {
+                &child.commodity_guid
+            };
+            net += Box::pin(self.balance(&child.guid, child_commodity, own)).await?;
         }
 
-        if own.guid == target.guid {
+        if own == target {
             return Ok(net);
         }
-        let rate = own
-            .sell(target, book)
-            .await
+        let exchange = self
+            .exchange
+            .get_or_try_init(|| Exchange::new(self.query))
+            .await?;
+        let rate = exchange
+            .rate(own, target)
             .ok_or_else(|| Error::NoExchangeRate {
-                from: own.mnemonic.clone(),
-                to: target.mnemonic.clone(),
+                from: self.mnemonic(own),
+                to: self.mnemonic(target),
             })?;
         Ok(net * rate)
+    }
+
+    fn mnemonic(&self, guid: &str) -> String {
+        self.commodities
+            .get(guid)
+            .map_or(guid, |c| &c.mnemonic)
+            .to_string()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Book;
     use crate::query::AccountQ;
     use crate::test_support::{ASSET, Fixture, assert_num, backend_tests};
 
@@ -210,17 +252,17 @@ mod tests {
 
         let asset = named(&book, "Asset").await;
         let eur = asset.commodity().await.unwrap();
-        let balance = asset.balance_in(&eur, &book).await.unwrap();
+        let balance = asset.balance_in(&eur).await.unwrap();
         assert_num(balance, "24695.3");
 
         let current = named(&book, "Current").await;
-        assert_num(current.balance(&book).await.unwrap(), "4590");
+        assert_num(current.balance().await.unwrap(), "4590");
 
         // The root has no commodity: `balance` refuses to pick a currency,
         // `balance_in` totals the whole book in the one given.
         let root = named(&book, "Root Account").await;
         assert!(matches!(
-            root.balance(&book).await,
+            root.balance().await,
             Err(Error::AccountWithoutCommodity { .. })
         ));
 
@@ -228,11 +270,11 @@ mod tests {
         let mut sum = None;
         for a in book.accounts().await.unwrap() {
             if a.parent_guid == root.guid {
-                let b = a.balance_in(&eur, &book).await.unwrap();
+                let b = a.balance_in(&eur).await.unwrap();
                 sum = Some(sum.map_or(b, |s| s + b));
             }
         }
-        let diff = root.balance_in(&eur, &book).await.unwrap() - sum.unwrap();
+        let diff = root.balance_in(&eur).await.unwrap() - sum.unwrap();
         // Converting through different rates leaves rounding noise.
         #[cfg(not(feature = "decimal"))]
         let tolerance = 1e-6;

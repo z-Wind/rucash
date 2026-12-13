@@ -157,9 +157,9 @@ mod account {
             .unwrap();
 
         #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, account.balance(&book).await.unwrap(), 4590.0);
+        assert_approx_eq!(f64, account.balance().await.unwrap(), 4590.0);
         #[cfg(feature = "decimal")]
-        assert_eq!(account.balance(&book).await.unwrap(), Decimal::new(4590, 0));
+        assert_eq!(account.balance().await.unwrap(), Decimal::new(4590, 0));
     }
     #[test(tokio::test)]
     async fn balance_diff_currency() {
@@ -174,12 +174,9 @@ mod account {
             .unwrap();
 
         #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, account.balance(&book).await.unwrap(), 24695.3);
+        assert_approx_eq!(f64, account.balance().await.unwrap(), 24695.3);
         #[cfg(feature = "decimal")]
-        assert_eq!(
-            account.balance(&book).await.unwrap(),
-            Decimal::new(246953, 1)
-        );
+        assert_eq!(account.balance().await.unwrap(), Decimal::new(246953, 1));
     }
     #[test(tokio::test)]
     async fn splits() {
@@ -577,13 +574,13 @@ mod commodity {
             .find(|x| x.guid == "5f586908098232e67edb1371408bfaa8")
             .unwrap();
 
-        let rate = commodity.sell(&currency, &book).await.unwrap();
+        let rate = commodity.sell(&currency, &book).await.unwrap().unwrap();
         #[cfg(not(feature = "decimal"))]
         assert_approx_eq!(f64, rate, 1.5);
         #[cfg(feature = "decimal")]
         assert_eq!(rate, Decimal::new(15, 1));
 
-        let rate = currency.buy(&commodity, &book).await.unwrap();
+        let rate = currency.buy(&commodity, &book).await.unwrap().unwrap();
         #[cfg(not(feature = "decimal"))]
         assert_approx_eq!(f64, rate, 1.5);
         #[cfg(feature = "decimal")]
@@ -607,13 +604,13 @@ mod commodity {
             .find(|x| x.guid == "346629655191dcf59a7e2c2a85b70f69")
             .unwrap();
 
-        let rate = commodity.sell(&currency, &book).await.unwrap();
+        let rate = commodity.sell(&currency, &book).await.unwrap().unwrap();
         #[cfg(not(feature = "decimal"))]
         assert_approx_eq!(f64, rate, 9.0 / 10.0);
         #[cfg(feature = "decimal")]
         assert_eq!(rate, Decimal::new(9, 0) / Decimal::new(10, 0));
 
-        let rate = currency.buy(&commodity, &book).await.unwrap();
+        let rate = currency.buy(&commodity, &book).await.unwrap().unwrap();
         #[cfg(not(feature = "decimal"))]
         assert_approx_eq!(f64, rate, 9.0 / 10.0);
         #[cfg(feature = "decimal")]
@@ -640,7 +637,7 @@ mod commodity {
             .find(|x| x.guid == "5f586908098232e67edb1371408bfaa8")
             .unwrap();
 
-        let rate = commodity.sell(&currency, &book).await.unwrap();
+        let rate = commodity.sell(&currency, &book).await.unwrap().unwrap();
         #[cfg(not(feature = "decimal"))]
         assert_approx_eq!(f64, rate, 7.0 / 5.0 * 10.0 / 9.0);
         #[cfg(feature = "decimal")]

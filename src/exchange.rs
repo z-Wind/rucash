@@ -14,7 +14,6 @@ use tracing::instrument;
 
 use crate::Num;
 use crate::error::Error;
-use crate::model::Commodity;
 use crate::query::{CommodityQ, PriceQ, Query, fraction};
 
 /// Arithmetic on rates. `f64` and `Decimal` fail differently (inf/NaN vs. panic),
@@ -163,25 +162,12 @@ impl Exchange {
         Self { graph }
     }
 
-    /// Exchange rate from `commodity` to `currency`: `1 commodity = rate currency`.
+    /// Exchange rate from commodity `from` to commodity `to` (by guid):
+    /// `1 from = rate to`.
     ///
     /// Returns `None` if no conversion path exists or the rate overflows.
-    #[instrument(skip(self, commodity, currency), fields(
-        commodity = %commodity.mnemonic,
-        currency = %currency.mnemonic
-    ))]
-    pub(crate) fn calculate<Q>(
-        &self,
-        commodity: &Commodity<Q>,
-        currency: &Commodity<Q>,
-    ) -> Option<Num>
-    where
-        Q: Query,
-    {
-        self.rate(&commodity.guid, &currency.guid)
-    }
-
-    fn rate(&self, from: &str, to: &str) -> Option<Num> {
+    #[instrument(skip(self))]
+    pub(crate) fn rate(&self, from: &str, to: &str) -> Option<Num> {
         if from == to {
             return Some(num_traits::one());
         }
@@ -484,7 +470,7 @@ mod tests {
 
         for (from, to, expected) in expected_rates() {
             let rate = exchange
-                .calculate(find(from), find(to))
+                .rate(&find(from).guid, &find(to).guid)
                 .unwrap_or_else(|| panic!("no exchange rate {from} -> {to}"));
             #[cfg(not(feature = "decimal"))]
             assert!(

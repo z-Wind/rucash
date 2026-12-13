@@ -130,3 +130,14 @@ impl Default for SplitRow {
         }
     }
 }
+
+/// The total `quantity_num` of an account's splits that share one
+/// `quantity_denom`. Summing the numerators exactly (in integers) and dividing
+/// once keeps the result free of per-split rounding.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[cfg_attr(any(feature = "mysql", feature = "postgresql"), derive(sqlx::FromRow))]
+pub struct QuantitySumRow {
+    pub num: i64,
+    #[cfg_attr(any(feature = "mysql", feature = "postgresql"), sqlx(try_from = "i64"))]
+    pub denom: NonZeroI64,
+}

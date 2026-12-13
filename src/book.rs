@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use tokio::sync::Mutex;
 use tracing::instrument;
 
 use crate::error::Error;
@@ -13,7 +12,6 @@ where
     Q: Query,
 {
     pub(crate) query: Arc<Q>,
-    pub(crate) exchange_graph: Arc<Mutex<Exchange>>,
 }
 
 impl<Q> Book<Q>
@@ -22,13 +20,8 @@ where
 {
     #[instrument(skip(query))]
     pub async fn new(query: Q) -> Result<Self, Error> {
-        let query = Arc::new(query);
-        let exchange = Exchange::new(&*query)
-            .await
-            .inspect_err(|e| tracing::error!("failed to build exchange graph: {e}"))?;
         Ok(Self {
-            query,
-            exchange_graph: Arc::new(Mutex::new(exchange)),
+            query: Arc::new(query),
         })
     }
 
@@ -102,6 +95,10 @@ where
         Ok(wrap_all(items, &self.query, Commodity::from_row))
     }
 
+    /// Exchange rate from `commodity` to `currency`: `1 commodity = rate currency`.
+    ///
+    /// `Ok(None)` if no conversion path exists or the rate overflows. The rate
+    /// is derived from the prices as they are now, so it never goes stale.
     #[instrument(skip(self, commodity, currency), fields(
         commodity_mnemonic = %commodity.mnemonic,
         currency_mnemonic = %currency.mnemonic
@@ -110,24 +107,14 @@ where
         &self,
         commodity: &Commodity<Q>,
         currency: &Commodity<Q>,
-    ) -> Option<crate::Num> {
-        let rate = self
-            .exchange_graph
-            .lock()
-            .await
-            .calculate(commodity, currency);
+    ) -> Result<Option<crate::Num>, Error> {
+        let rate = Exchange::new(&*self.query)
+            .await?
+            .rate(&commodity.guid, &currency.guid);
         if rate.is_none() {
             tracing::warn!("no exchange rate path found");
         }
-        rate
-    }
-
-    #[instrument(skip(self))]
-    pub async fn update_exchange_graph(&self) -> Result<(), Error> {
-        let exchange = Exchange::new(&*self.query).await?;
-        *self.exchange_graph.lock().await = exchange;
-        tracing::info!("exchange graph updated");
-        Ok(())
+        Ok(rate)
     }
 }
 
@@ -177,10 +164,7 @@ mod tests {
         let book = book(q).await;
         let adf = find_commodity(&book, f.adf).await;
         let aed = find_commodity(&book, f.aed).await;
-        assert_num(book.exchange(&adf, &aed).await.unwrap(), "1.5");
-
-        book.update_exchange_graph().await.unwrap();
-        assert_num(book.exchange(&adf, &aed).await.unwrap(), "1.5");
+        assert_num(book.exchange(&adf, &aed).await.unwrap().unwrap(), "1.5");
     }
 
     backend_tests!(lists, account_contains_name, exchange);

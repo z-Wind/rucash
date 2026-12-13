@@ -6,7 +6,7 @@ use tracing::instrument;
 use crate::error::Error;
 use crate::query::SplitQ;
 use crate::query::postgresql::PostgreSQLQuery;
-use crate::query::row::SplitRow;
+use crate::query::row::{QuantitySumRow, SplitRow};
 
 const SEL: &str = r"
 SELECT
@@ -23,6 +23,13 @@ quantity_num,
 quantity_denom,
 COALESCE(lot_guid, '') AS lot_guid
 FROM splits
+";
+
+const SUMS: &str = r"
+SELECT CAST(SUM(quantity_num) AS BIGINT) AS num, quantity_denom AS denom
+FROM splits
+WHERE account_guid = $1
+GROUP BY quantity_denom
 ";
 
 impl SplitQ for PostgreSQLQuery {
@@ -51,6 +58,12 @@ impl SplitQ for PostgreSQLQuery {
         tracing::debug!("fetching splits by tx_guid from postgresql");
         self.fetch_all(format!("{SEL}\nWHERE tx_guid = $1"), &[guid])
             .await
+    }
+
+    #[instrument(skip(self))]
+    async fn quantity_sums(&self, account_guid: &str) -> Result<Vec<QuantitySumRow>, Error> {
+        tracing::debug!("summing split quantities by account_guid from postgresql");
+        self.fetch_all(SUMS.to_string(), &[account_guid]).await
     }
 }
 

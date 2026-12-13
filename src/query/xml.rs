@@ -37,6 +37,26 @@ type SplitsMap = Arc<HashMap<String, Vec<Arc<SplitRow>>>>;
 type TransactionMap = Arc<HashMap<String, Arc<TransactionRow>>>;
 type TransactionsMap = Arc<HashMap<String, Vec<Arc<TransactionRow>>>>;
 
+/// Everything read from the `<gnc:transaction>` elements.
+#[derive(Default)]
+struct Ledger {
+    splits: HashMap<String, Arc<SplitRow>>,
+    account_splits: HashMap<String, Vec<Arc<SplitRow>>>,
+    transaction_splits: HashMap<String, Vec<Arc<SplitRow>>>,
+    transactions: HashMap<String, Arc<TransactionRow>>,
+    currency_transactions: HashMap<String, Vec<Arc<TransactionRow>>>,
+}
+
+/// Appends `item` to the group under `key`, allocating the key only for a new
+/// group (`entry(key.to_string())` would allocate it every time).
+fn push_group<T>(map: &mut HashMap<String, Vec<Arc<T>>>, key: &str, item: &Arc<T>) {
+    if let Some(group) = map.get_mut(key) {
+        group.push(Arc::clone(item));
+    } else {
+        map.insert(key.to_string(), vec![Arc::clone(item)]);
+    }
+}
+
 #[derive(Debug, Clone)]
 struct XMLCache {
     file_modified_time: SystemTime,
@@ -93,8 +113,7 @@ impl XMLQuery {
         let (acc, acc_c, acc_p, acc_n) = Self::parse_accounts_map(book)?;
         let (comm, comm_n) = Self::parse_commodity_map(book)?;
         let (prc, prc_c, prc_cur) = Self::parse_price_map(book)?;
-        let (spl, spl_a, spl_t) = Self::parse_split_map(book)?;
-        let (txn, txn_c) = Self::parse_transaction_map(book)?;
+        let txn = Self::parse_transactions(book)?;
 
         Ok(XMLCache {
             file_modified_time: mtime,
@@ -107,11 +126,11 @@ impl XMLQuery {
             prices: prc,
             commodity_prices: prc_c,
             currency_prices: prc_cur,
-            splits: spl,
-            account_splits: spl_a,
-            transaction_splits: spl_t,
-            transactions: txn,
-            currency_transactions: txn_c,
+            splits: Arc::new(txn.splits),
+            account_splits: Arc::new(txn.account_splits),
+            transaction_splits: Arc::new(txn.transaction_splits),
+            transactions: Arc::new(txn.transactions),
+            currency_transactions: Arc::new(txn.currency_transactions),
         })
     }
 
@@ -150,20 +169,19 @@ impl XMLQuery {
 
             accounts_map.insert(account.guid.clone(), account.clone());
 
-            commodity_accounts_map
-                .entry(account.commodity_guid.clone())
-                .or_default()
-                .push(account.clone());
+            push_group(
+                &mut commodity_accounts_map,
+                &account.commodity_guid,
+                &account,
+            );
 
-            same_parent_accounts_map
-                .entry(account.parent_guid.clone())
-                .or_default()
-                .push(account.clone());
+            push_group(
+                &mut same_parent_accounts_map,
+                &account.parent_guid,
+                &account,
+            );
 
-            name_accounts_map
-                .entry(account.name.clone())
-                .or_default()
-                .push(account);
+            push_group(&mut name_accounts_map, &account.name, &account);
         }
 
         Ok((
@@ -200,10 +218,7 @@ impl XMLQuery {
         }
 
         for c in commodity_map.values() {
-            namespace_commodities
-                .entry(c.namespace.clone())
-                .or_default()
-                .push(c.clone());
+            push_group(&mut namespace_commodities, &c.namespace, c);
         }
 
         Ok((Arc::new(commodity_map), Arc::new(namespace_commodities)))
@@ -220,15 +235,9 @@ impl XMLQuery {
 
                 price_map.entry(price.guid.clone()).or_insert(price.clone());
 
-                commodity_prices
-                    .entry(price.commodity_guid.clone())
-                    .or_default()
-                    .push(price.clone());
+                push_group(&mut commodity_prices, &price.commodity_guid, &price);
 
-                currency_prices
-                    .entry(price.currency_guid.clone())
-                    .or_default()
-                    .push(price);
+                push_group(&mut currency_prices, &price.currency_guid, &price);
             }
         }
 
@@ -239,76 +248,37 @@ impl XMLQuery {
         ))
     }
 
-    fn parse_split_map(book: roxmltree::Node) -> Result<(SplitMap, SplitsMap, SplitsMap), Error> {
-        let mut split_map = HashMap::new();
-        let mut account_splits_map: HashMap<String, Vec<Arc<SplitRow>>> = HashMap::new();
-        let mut transaction_splits_map: HashMap<String, Vec<Arc<SplitRow>>> = HashMap::new();
+    /// Reads every transaction and its splits in one walk over the DOM.
+    fn parse_transactions(book: roxmltree::Node) -> Result<Ledger, Error> {
+        let mut t = Ledger::default();
 
-        for transaction in book.children().filter(|n| n.has_tag_name("transaction")) {
-            let tx_guid = transaction
-                .children()
-                .find(|n| n.has_tag_name("id"))
-                .and_then(|n| n.text())
-                .map(std::string::ToString::to_string)
-                .ok_or_else(|| Error::XMLMissingField {
-                    model: "Transaction".to_string(),
-                    field: "tx_guid".to_string(),
-                })?;
+        for node in book.children().filter(|n| n.has_tag_name("transaction")) {
+            let transaction = Arc::new(TransactionRow::try_from(node)?);
 
-            for split in transaction
+            let splits = node
                 .children()
                 .find(|n| n.has_tag_name("splits"))
                 .ok_or_else(|| Error::XMLMissingField {
                     model: "Transaction".to_string(),
                     field: "splits".to_string(),
-                })?
-                .children()
-                .filter(|n| n.has_tag_name("split"))
-            {
-                let split = Arc::new(SplitRow::try_from(tx_guid.clone(), split)?);
-                split_map.insert(split.guid.clone(), split.clone());
+                })?;
+            for n in splits.children().filter(|n| n.has_tag_name("split")) {
+                let split = Arc::new(SplitRow::try_from(transaction.guid.clone(), n)?);
 
-                account_splits_map
-                    .entry(split.account_guid.clone())
-                    .or_default()
-                    .push(split.clone());
-
-                transaction_splits_map
-                    .entry(tx_guid.clone())
-                    .or_default()
-                    .push(split);
+                push_group(&mut t.account_splits, &split.account_guid, &split);
+                push_group(&mut t.transaction_splits, &transaction.guid, &split);
+                t.splits.insert(split.guid.clone(), split);
             }
+
+            push_group(
+                &mut t.currency_transactions,
+                &transaction.currency_guid,
+                &transaction,
+            );
+            t.transactions.insert(transaction.guid.clone(), transaction);
         }
 
-        Ok((
-            Arc::new(split_map),
-            Arc::new(account_splits_map),
-            Arc::new(transaction_splits_map),
-        ))
-    }
-
-    fn parse_transaction_map(
-        book: roxmltree::Node,
-    ) -> Result<(TransactionMap, TransactionsMap), Error> {
-        let mut transaction_map = HashMap::new();
-        let mut currency_transactions_map: HashMap<String, Vec<Arc<TransactionRow>>> =
-            HashMap::new();
-
-        for n in book.children().filter(|n| n.has_tag_name("transaction")) {
-            let transaction = Arc::new(TransactionRow::try_from(n)?);
-
-            transaction_map.insert(transaction.guid.clone(), transaction.clone());
-
-            currency_transactions_map
-                .entry(transaction.currency_guid.clone())
-                .or_default()
-                .push(transaction);
-        }
-
-        Ok((
-            Arc::new(transaction_map),
-            Arc::new(currency_transactions_map),
-        ))
+        Ok(t)
     }
 
     fn update_cache(&self) -> Result<(), Error> {

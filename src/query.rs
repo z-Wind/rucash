@@ -11,7 +11,7 @@ pub(crate) mod xml;
 use std::future::Future;
 
 use crate::error::Error;
-use row::{AccountRow, CommodityRow, PriceRow, SplitRow, TransactionRow};
+use row::{AccountRow, CommodityRow, PriceRow, QuantitySumRow, SplitRow, TransactionRow};
 
 /// Converts a `GnuCash` fraction (`num / denom`) to [`crate::Num`].
 #[cfg(not(feature = "decimal"))]
@@ -85,6 +85,13 @@ pub trait SplitQ {
     fn guid(&self, guid: &str) -> impl Future<Output = Result<Option<SplitRow>, Error>> + Send;
     fn account(&self, guid: &str) -> impl Future<Output = Result<Vec<SplitRow>, Error>> + Send;
     fn transaction(&self, guid: &str) -> impl Future<Output = Result<Vec<SplitRow>, Error>> + Send;
+    /// Exact totals of the account's split quantities, one entry per distinct
+    /// `quantity_denom`; empty if the account has no splits. Computed by the
+    /// backend so that no split has to be loaded just to be added up.
+    fn quantity_sums(
+        &self,
+        account_guid: &str,
+    ) -> impl Future<Output = Result<Vec<QuantitySumRow>, Error>> + Send;
 }
 
 pub trait TransactionQ {
@@ -306,6 +313,33 @@ mod tests {
         assert_num(fraction(s.quantity_num, s.quantity_denom), "150");
     }
 
+    /// The backend-side totals agree with adding up the splits one by one.
+    async fn quantity_sums<Q: Query>(q: Q, _: &Fixture) {
+        for account in AccountQ::all(&q).await.unwrap() {
+            let splits = SplitQ::account(&q, &account.guid).await.unwrap();
+            let sums = SplitQ::quantity_sums(&q, &account.guid).await.unwrap();
+
+            let by_split: crate::Num = splits
+                .iter()
+                .map(|s| fraction(s.quantity_num, s.quantity_denom))
+                .sum();
+            let by_sum: crate::Num = sums.iter().map(|s| fraction(s.num, s.denom)).sum();
+            assert_num(by_sum, &by_split.to_string());
+            assert_eq!(sums.is_empty(), splits.is_empty(), "{}", account.name);
+        }
+
+        let cash = SplitQ::quantity_sums(&q, CASH).await.unwrap();
+        assert_eq!(cash.len(), 1);
+        assert_num(fraction(cash[0].num, cash[0].denom), "220");
+
+        assert!(
+            SplitQ::quantity_sums(&q, "no such account")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     async fn transaction_t<Q: Query>(q: Q, f: &Fixture) {
         let t = TransactionQ::guid(&q, TRANSACTION).await.unwrap().unwrap();
 
@@ -328,6 +362,7 @@ mod tests {
         commodity_t,
         price_t,
         split_t,
+        quantity_sums,
         transaction_t,
     );
 }
