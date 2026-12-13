@@ -40,7 +40,6 @@ pub type Num = rust_decimal::Decimal;
 
 pub use book::Book;
 pub use error::Error;
-pub use exchange::Exchange;
 pub use query::Query;
 #[cfg(feature = "mysql")]
 pub use query::mysql::MySQLQuery;

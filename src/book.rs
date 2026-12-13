@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use tokio::sync::RwLock;
 use tracing::instrument;
 
 use crate::error::Error;
@@ -12,6 +13,8 @@ where
     Q: Query,
 {
     pub(crate) query: Arc<Q>,
+    /// Exchange rates as of the last [`Self::update_exchange_graph`].
+    pub(crate) exchange_graph: Arc<RwLock<Exchange>>,
 }
 
 impl<Q> Book<Q>
@@ -20,8 +23,13 @@ where
 {
     #[instrument(skip(query))]
     pub async fn new(query: Q) -> Result<Self, Error> {
+        let query = Arc::new(query);
+        let exchange = Exchange::new(&*query)
+            .await
+            .inspect_err(|e| tracing::error!("failed to build exchange graph: {e}"))?;
         Ok(Self {
-            query: Arc::new(query),
+            query,
+            exchange_graph: Arc::new(RwLock::new(exchange)),
         })
     }
 
@@ -95,18 +103,12 @@ where
         Ok(wrap_all(items, &self.query, Commodity::from_row))
     }
 
-    /// The exchange rates as they are now, for converting many amounts without
-    /// reading the prices again each time.
-    #[instrument(skip(self))]
-    pub async fn exchange_rates(&self) -> Result<Exchange, Error> {
-        Exchange::new(&*self.query).await
-    }
-
     /// Exchange rate from `commodity` to `currency`: `1 commodity = rate currency`.
     ///
-    /// `Ok(None)` if no conversion path exists or the rate overflows. This
-    /// reads the prices on every call; to convert many amounts take one
-    /// [`Self::exchange_rates`] snapshot instead.
+    /// Rates come from the prices as they were when the book was opened or
+    /// last refreshed with [`Self::update_exchange_graph`]; prices added since
+    /// are not seen until you refresh. `None` if no conversion path exists or
+    /// the rate overflows.
     #[instrument(skip(self, commodity, currency), fields(
         commodity_mnemonic = %commodity.mnemonic,
         currency_mnemonic = %currency.mnemonic
@@ -115,12 +117,25 @@ where
         &self,
         commodity: &Commodity<Q>,
         currency: &Commodity<Q>,
-    ) -> Result<Option<crate::Num>, Error> {
-        let rate = self.exchange_rates().await?.rate(commodity, currency);
+    ) -> Option<crate::Num> {
+        let rate = self
+            .exchange_graph
+            .read()
+            .await
+            .rate(&commodity.guid, &currency.guid);
         if rate.is_none() {
             tracing::warn!("no exchange rate path found");
         }
-        Ok(rate)
+        rate
+    }
+
+    /// Re-reads the prices, so that later conversions use their current values.
+    #[instrument(skip(self))]
+    pub async fn update_exchange_graph(&self) -> Result<(), Error> {
+        let exchange = Exchange::new(&*self.query).await?;
+        *self.exchange_graph.write().await = exchange;
+        tracing::info!("exchange graph updated");
+        Ok(())
     }
 }
 
@@ -170,7 +185,10 @@ mod tests {
         let book = book(q).await;
         let adf = find_commodity(&book, f.adf).await;
         let aed = find_commodity(&book, f.aed).await;
-        assert_num(book.exchange(&adf, &aed).await.unwrap().unwrap(), "1.5");
+        assert_num(book.exchange(&adf, &aed).await.unwrap(), "1.5");
+
+        book.update_exchange_graph().await.unwrap();
+        assert_num(book.exchange(&adf, &aed).await.unwrap(), "1.5");
     }
 
     backend_tests!(lists, account_contains_name, exchange);

@@ -77,12 +77,12 @@ where
         Ok(wrap_all(items, &self.query, Price::from_row))
     }
 
-    /// How much `currency` one unit of this commodity sells for (see [`Book::exchange`]).
+    /// How much `currency` one unit of this commodity sells for (see [`Book::exchange`] for which prices it uses).
     #[instrument(skip(self, currency, book), fields(
         from_mnemonic = %self.mnemonic,
         to_mnemonic = %currency.mnemonic
     ))]
-    pub async fn sell(&self, currency: &Self, book: &Book<Q>) -> Result<Option<crate::Num>, Error> {
+    pub async fn sell(&self, currency: &Self, book: &Book<Q>) -> Option<crate::Num> {
         book.exchange(self, currency).await
     }
 
@@ -91,7 +91,7 @@ where
         buying_mnemonic = %commodity.mnemonic,
         with_mnemonic = %self.mnemonic
     ))]
-    pub async fn buy(&self, commodity: &Self, book: &Book<Q>) -> Result<Option<crate::Num>, Error> {
+    pub async fn buy(&self, commodity: &Self, book: &Book<Q>) -> Option<crate::Num> {
         commodity.sell(self, book).await
     }
 }
@@ -146,13 +146,13 @@ mod tests {
         let usd = find(&book, f.usd).await;
 
         // Direct quotes, in both directions of the API.
-        assert_num(adf.sell(&aed, &book).await.unwrap().unwrap(), "1.5");
-        assert_num(aed.buy(&adf, &book).await.unwrap().unwrap(), "1.5");
-        assert_num(aed.sell(&eur, &book).await.unwrap().unwrap(), "0.9");
-        assert_num(eur.buy(&aed, &book).await.unwrap().unwrap(), "0.9");
+        assert_num(adf.sell(&aed, &book).await.unwrap(), "1.5");
+        assert_num(aed.buy(&adf, &book).await.unwrap(), "1.5");
+        assert_num(aed.sell(&eur, &book).await.unwrap(), "0.9");
+        assert_num(eur.buy(&aed, &book).await.unwrap(), "0.9");
 
         // USD -> EUR -> AED: 7/5 * 10/9.
-        let rate = usd.sell(&aed, &book).await.unwrap().unwrap();
+        let rate = usd.sell(&aed, &book).await.unwrap();
         #[cfg(not(feature = "decimal"))]
         float_cmp::assert_approx_eq!(f64, rate, 7.0 / 5.0 * 10.0 / 9.0);
         #[cfg(feature = "decimal")]

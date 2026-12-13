@@ -14,7 +14,6 @@ use tracing::instrument;
 
 use crate::Num;
 use crate::error::Error;
-use crate::model::Commodity;
 use crate::query::{CommodityQ, PriceQ, Query, fraction};
 
 /// Arithmetic on rates. `f64` and `Decimal` fail differently (inf/NaN vs. panic),
@@ -76,12 +75,8 @@ struct Quote {
 /// among equally good ones, deterministic.
 type Graph = HashMap<String, BTreeMap<String, Quote>>;
 
-/// A snapshot of the exchange rates in a book, taken by [`crate::Book::exchange_rates`].
-///
-/// Building one reads the latest price of every pair, so take it once and reuse
-/// it when converting many amounts; it does not see prices added later.
 #[derive(Debug, Clone)]
-pub struct Exchange {
+pub(crate) struct Exchange {
     graph: Graph,
 }
 
@@ -167,20 +162,12 @@ impl Exchange {
         Self { graph }
     }
 
-    /// Exchange rate from `commodity` to `currency`: `1 commodity = rate currency`.
-    ///
-    /// Returns `None` if no conversion path exists or the rate overflows.
-    #[must_use]
-    pub fn rate<Q: Query>(&self, commodity: &Commodity<Q>, currency: &Commodity<Q>) -> Option<Num> {
-        self.rate_by_guid(&commodity.guid, &currency.guid)
-    }
-
     /// Exchange rate from commodity `from` to commodity `to` (by guid):
     /// `1 from = rate to`.
     ///
     /// Returns `None` if no conversion path exists or the rate overflows.
     #[instrument(skip(self))]
-    pub(crate) fn rate_by_guid(&self, from: &str, to: &str) -> Option<Num> {
+    pub(crate) fn rate(&self, from: &str, to: &str) -> Option<Num> {
         if from == to {
             return Some(num_traits::one());
         }
@@ -322,7 +309,7 @@ mod tests {
                 ("C", "X", n(1), 10),
                 ("S", "X", n(1), 5),
             ]);
-            assert_eq!(ex.rate_by_guid("S", "X"), Some(n(2)));
+            assert_eq!(ex.rate("S", "X"), Some(n(2)));
         }
 
         #[test]
@@ -337,22 +324,22 @@ mod tests {
                 ("S", "X", n(1), 5),
                 ("X", "T", n(3), 1),
             ]);
-            assert_eq!(ex.rate_by_guid("S", "T"), Some(n(3)));
+            assert_eq!(ex.rate("S", "T"), Some(n(3)));
         }
 
         #[test]
         fn reverse_edge_uses_reciprocal() {
             let ex = exchange(&[("S", "A", n(4), 1)]);
-            assert_eq!(ex.rate_by_guid("A", "S"), Some(n(1) / n(4)));
+            assert_eq!(ex.rate("A", "S"), Some(n(1) / n(4)));
         }
 
         #[test]
         fn identity_and_unreachable() {
             let ex = exchange(&[("S", "A", n(2), 1), ("B", "C", n(2), 1)]);
-            assert_eq!(ex.rate_by_guid("S", "S"), Some(n(1)));
-            assert_eq!(ex.rate_by_guid("Z", "Z"), Some(n(1)));
-            assert_eq!(ex.rate_by_guid("S", "C"), None);
-            assert_eq!(ex.rate_by_guid("S", "Z"), None);
+            assert_eq!(ex.rate("S", "S"), Some(n(1)));
+            assert_eq!(ex.rate("Z", "Z"), Some(n(1)));
+            assert_eq!(ex.rate("S", "C"), None);
+            assert_eq!(ex.rate("S", "Z"), None);
         }
 
         #[test]
@@ -362,11 +349,11 @@ mod tests {
                 ("S", "A", n(4), 3),
                 ("S", "A", n(8), 2),
             ]);
-            assert_eq!(ex.rate_by_guid("S", "A"), Some(n(4)));
+            assert_eq!(ex.rate("S", "A"), Some(n(4)));
 
             // A newer quote in the opposite direction replaces the old one too
             let ex = exchange(&[("S", "A", n(2), 1), ("A", "S", n(8), 2)]);
-            assert_eq!(ex.rate_by_guid("S", "A"), Some(n(1) / n(8)));
+            assert_eq!(ex.rate("S", "A"), Some(n(1) / n(8)));
         }
 
         #[test]
@@ -374,16 +361,16 @@ mod tests {
             // Same day: the price with the greater GUID ("0001") wins,
             // whichever order the rows arrive in.
             let a = exchange(&[("S", "A", n(2), 1), ("S", "A", n(3), 1)]);
-            assert_eq!(a.rate_by_guid("S", "A"), Some(n(3)));
+            assert_eq!(a.rate("S", "A"), Some(n(3)));
             let b = exchange(&[("S", "A", n(3), 1), ("S", "A", n(2), 1)]);
-            assert_eq!(b.rate_by_guid("S", "A"), Some(n(2)));
+            assert_eq!(b.rate("S", "A"), Some(n(2)));
         }
 
         #[test]
         fn invalid_prices_are_ignored() {
             let ex = exchange(&[("S", "A", n(0), 1), ("S", "B", n(-2), 1)]);
-            assert_eq!(ex.rate_by_guid("S", "A"), None);
-            assert_eq!(ex.rate_by_guid("B", "S"), None);
+            assert_eq!(ex.rate("S", "A"), None);
+            assert_eq!(ex.rate("B", "S"), None);
 
             #[cfg(not(feature = "decimal"))]
             {
@@ -392,9 +379,9 @@ mod tests {
                     ("S", "B", f64::INFINITY, 1),
                     ("S", "C", f64::MIN_POSITIVE / 4.0, 1), // 1/x overflows
                 ]);
-                assert_eq!(ex.rate_by_guid("S", "A"), None);
-                assert_eq!(ex.rate_by_guid("S", "B"), None);
-                assert_eq!(ex.rate_by_guid("C", "S"), None);
+                assert_eq!(ex.rate("S", "A"), None);
+                assert_eq!(ex.rate("S", "B"), None);
+                assert_eq!(ex.rate("C", "S"), None);
             }
         }
 
@@ -415,9 +402,9 @@ mod tests {
                 .collect();
             let ex = exchange(&prices);
 
-            assert_eq!(ex.rate_by_guid("N0", "N1"), Some(n(1_000_000_000)));
-            assert_eq!(ex.rate_by_guid("N0", "N40"), None);
-            assert_eq!(ex.rate_by_guid("N40", "N0"), None); // underflow to zero
+            assert_eq!(ex.rate("N0", "N1"), Some(n(1_000_000_000)));
+            assert_eq!(ex.rate("N0", "N40"), None);
+            assert_eq!(ex.rate("N40", "N0"), None); // underflow to zero
         }
 
         #[test]
@@ -431,7 +418,7 @@ mod tests {
             prices.push(("N0", "T", n(2), 1));
             let ex = exchange(&prices);
 
-            assert_eq!(ex.rate_by_guid("N0", "T"), Some(n(2)));
+            assert_eq!(ex.rate("N0", "T"), Some(n(2)));
         }
     }
 
@@ -483,7 +470,7 @@ mod tests {
 
         for (from, to, expected) in expected_rates() {
             let rate = exchange
-                .rate_by_guid(&find(from).guid, &find(to).guid)
+                .rate(&find(from).guid, &find(to).guid)
                 .unwrap_or_else(|| panic!("no exchange rate {from} -> {to}"));
             #[cfg(not(feature = "decimal"))]
             assert!(
