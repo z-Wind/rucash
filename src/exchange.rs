@@ -16,38 +16,24 @@ use crate::Num;
 use crate::error::Error;
 use crate::query::{CommodityQ, PriceQ, Query, fraction};
 
-/// Arithmetic on rates. `f64` and `Decimal` fail differently (inf/NaN vs. panic),
-/// so every operation that can go wrong is funnelled through here.
+/// Arithmetic on rates. `Decimal` panics on some operations and has checked
+/// variants for them, so every operation that can go wrong is funnelled through here.
 mod arith {
     use crate::Num;
 
-    /// A usable rate is strictly positive (and finite, for `f64`).
-    #[cfg(not(feature = "decimal"))]
-    pub(super) fn is_valid_rate(value: Num) -> bool {
-        value.is_finite() && value > 0.0
-    }
-
-    #[cfg(feature = "decimal")]
+    /// A usable rate is strictly positive.
     pub(super) fn is_valid_rate(value: Num) -> bool {
         value > Num::ZERO
     }
 
     /// `a * b`, or `None` if the result overflows or underflows to zero.
     pub(super) fn mul(a: Num, b: Num) -> Option<Num> {
-        #[cfg(not(feature = "decimal"))]
-        let product = Some(a * b);
-        #[cfg(feature = "decimal")]
-        let product = a.checked_mul(b);
-        product.filter(|&x| is_valid_rate(x))
+        a.checked_mul(b).filter(|&x| is_valid_rate(x))
     }
 
     /// `1 / a`, or `None` if the result is not a usable rate.
     pub(super) fn recip(a: Num) -> Option<Num> {
-        #[cfg(not(feature = "decimal"))]
-        let inverse = Some(a.recip());
-        #[cfg(feature = "decimal")]
-        let inverse = Num::ONE.checked_div(a);
-        inverse.filter(|&x| is_valid_rate(x))
+        Num::ONE.checked_div(a).filter(|&x| is_valid_rate(x))
     }
 }
 
@@ -253,9 +239,6 @@ impl Exchange {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(not(feature = "decimal"))]
-    use float_cmp::approx_eq;
-    #[cfg(feature = "decimal")]
     use rust_decimal::Decimal;
 
     use crate::Book;
@@ -268,10 +251,7 @@ mod tests {
         use super::*;
 
         fn n(x: i32) -> Num {
-            #[cfg(not(feature = "decimal"))]
-            return f64::from(x);
-            #[cfg(feature = "decimal")]
-            return Decimal::from(x);
+            Decimal::from(x)
         }
 
         fn day(d: u32) -> NaiveDateTime {
@@ -371,22 +351,10 @@ mod tests {
             let ex = exchange(&[("S", "A", n(0), 1), ("S", "B", n(-2), 1)]);
             assert_eq!(ex.rate("S", "A"), None);
             assert_eq!(ex.rate("B", "S"), None);
-
-            #[cfg(not(feature = "decimal"))]
-            {
-                let ex = exchange(&[
-                    ("S", "A", f64::NAN, 1),
-                    ("S", "B", f64::INFINITY, 1),
-                    ("S", "C", f64::MIN_POSITIVE / 4.0, 1), // 1/x overflows
-                ]);
-                assert_eq!(ex.rate("S", "A"), None);
-                assert_eq!(ex.rate("S", "B"), None);
-                assert_eq!(ex.rate("C", "S"), None);
-            }
         }
 
         /// A chain `N0 -> N1 -> ... -> N{len}` where every step multiplies by 1e9,
-        /// enough to overflow both `Decimal` (~7.9e28) and `f64` (~1.8e308).
+        /// enough to overflow `Decimal` (~7.9e28).
         fn overflowing_chain(len: u32) -> Vec<(String, String, Num, u32)> {
             (0..len)
                 .map(|i| (format!("N{i}"), format!("N{}", i + 1), n(1_000_000_000), 1))
@@ -423,22 +391,6 @@ mod tests {
     }
 
     /// Expected rates in `complex_sample.gnucash`, shared by every backend.
-    #[cfg(not(feature = "decimal"))]
-    fn expected_rates() -> Vec<(&'static str, &'static str, crate::Num)> {
-        vec![
-            ("ADF", "AED", 1.5),
-            ("FOO", "FOO", 1.0),
-            ("FOO", "AED", 0.9),
-            ("EUR", "USD", 1.0 / 1.4),
-            ("AED", "EUR", 0.9),
-            ("USD", "AED", 7.0 / 5.0 * 10.0 / 9.0),
-            ("FOO", "EUR", 0.81),
-            ("EUR", "FOO", 1.0 / 0.81),
-        ]
-    }
-
-    /// Expected rates in `complex_sample.gnucash`, shared by every backend.
-    #[cfg(feature = "decimal")]
     fn expected_rates() -> Vec<(&'static str, &'static str, crate::Num)> {
         vec![
             ("ADF", "AED", Decimal::new(15, 1)),
@@ -472,12 +424,6 @@ mod tests {
             let rate = exchange
                 .rate(&find(from).guid, &find(to).guid)
                 .unwrap_or_else(|| panic!("no exchange rate {from} -> {to}"));
-            #[cfg(not(feature = "decimal"))]
-            assert!(
-                approx_eq!(f64, expected, rate),
-                "{from} -> {to}: expected {expected}, got {rate}"
-            );
-            #[cfg(feature = "decimal")]
             assert_eq!(expected, rate, "{from} -> {to}");
         }
     }

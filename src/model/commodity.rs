@@ -98,6 +98,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use rust_decimal::Decimal;
+
     use super::*;
     use crate::query::CommodityQ;
     use crate::test_support::{Fixture, assert_num, backend_tests};
@@ -153,15 +155,9 @@ mod tests {
 
         // USD -> EUR -> AED: 7/5 * 10/9.
         let rate = usd.sell(&aed, &book).await.unwrap();
-        #[cfg(not(feature = "decimal"))]
-        float_cmp::assert_approx_eq!(f64, rate, 7.0 / 5.0 * 10.0 / 9.0);
-        #[cfg(feature = "decimal")]
-        {
-            use rust_decimal::Decimal;
-            let expected = Decimal::new(7, 0) / Decimal::new(5, 0)
-                * (Decimal::new(10, 0) / Decimal::new(9, 0));
-            assert_eq!(rate, expected);
-        }
+        let expected =
+            Decimal::new(7, 0) / Decimal::new(5, 0) * (Decimal::new(10, 0) / Decimal::new(9, 0));
+        assert_eq!(rate, expected);
     }
 
     backend_tests!(from_with_query, relations, rates);

@@ -57,12 +57,9 @@ pub(crate) const PRICE: &str = "0d6684f44fb018e882de76094ed9c433";
 pub(crate) const SPLIT: &str = "de832fe97e37811a7fff7e28b3a43425";
 pub(crate) const TRANSACTION: &str = "6c8876003c4a6026e38e3afb67d6f2b1";
 
-/// Asserts `actual == expected`, approximately for `f64`.
+/// Asserts `actual == expected`, where `expected` is a decimal literal.
 #[track_caller]
 pub(crate) fn assert_num(actual: crate::Num, expected: &str) {
-    #[cfg(not(feature = "decimal"))]
-    float_cmp::assert_approx_eq!(f64, actual, expected.parse().unwrap());
-    #[cfg(feature = "decimal")]
     assert_eq!(actual, expected.parse::<rust_decimal::Decimal>().unwrap());
 }
 

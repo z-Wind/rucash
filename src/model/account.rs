@@ -277,9 +277,6 @@ mod tests {
         }
         let diff = root.balance_in(&eur, &book).await.unwrap() - sum.unwrap();
         // Converting through different rates leaves rounding noise.
-        #[cfg(not(feature = "decimal"))]
-        let tolerance = 1e-6;
-        #[cfg(feature = "decimal")]
         let tolerance = crate::Num::new(1, 6);
         assert!(
             diff.abs() < tolerance,

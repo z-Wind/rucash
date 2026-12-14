@@ -33,9 +33,7 @@ mod test_support;
 
 pub mod model;
 
-#[cfg(not(feature = "decimal"))]
-pub type Num = f64;
-#[cfg(feature = "decimal")]
+/// The number type of every amount, price and rate: exact, unlike `f64`.
 pub type Num = rust_decimal::Decimal;
 
 pub use book::Book;
@@ -49,3 +47,4 @@ pub use query::postgresql::PostgreSQLQuery;
 pub use query::sqlite::SQLiteQuery;
 #[cfg(feature = "xml")]
 pub use query::xml::XMLQuery;
+pub use rust_decimal::Decimal;

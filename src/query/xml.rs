@@ -509,7 +509,7 @@ mod tests {
         let (num, denom) = parse_fraction(Some("1000/10"), "Price", "value").unwrap();
         assert_eq!((num, denom.get()), (1000, 10));
 
-        // zero denominator is rejected instead of panicking (decimal) or yielding inf/NaN (f64)
+        // a zero denominator is rejected instead of panicking in the division
         assert!(matches!(
             parse_fraction(Some("1/0"), "Price", "value"),
             Err(Error::ParseInt(_))

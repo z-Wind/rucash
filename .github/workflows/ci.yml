@@ -22,7 +22,6 @@ jobs:
       - name: Formatting
         run: cargo fmt -- --check
 
-
   lint:
     name: Lint
     needs: [format]
@@ -51,22 +50,6 @@ jobs:
       - name: Clippy --features xml
         run: cargo clippy --features xml --all-targets -- -D warnings
 
-      - name: Clippy --features sqlite,postgresql,mysql,xml,decimal
-        run: cargo clippy --features sqlite,postgresql,mysql,xml,decimal --all-targets -- -D warnings
-
-      - name: Clippy --features sqlite,decimal
-        run: cargo clippy --features sqlite,decimal --all-targets -- -D warnings
-
-      - name: Clippy --features postgresql,decimal
-        run: cargo clippy --features postgresql,decimal --all-targets -- -D warnings
-
-      - name: Clippy --features mysql,decimal
-        run: cargo clippy --features mysql,decimal --all-targets -- -D warnings
-
-      - name: Clippy --features xml,decimal
-        run: cargo clippy --features xml,decimal --all-targets -- -D warnings
-
-
   test_xml:
     name: Test XML
     needs: [lint]
@@ -90,14 +73,9 @@ jobs:
     - name: Run tests --features xml
       run: cargo nextest run --config-file ${{ github.workspace }}/.github/nextest.toml --profile ci --features xml
 
-    - name: Run tests --features xml,decimal
-      run: cargo nextest run --config-file ${{ github.workspace }}/.github/nextest.toml --profile ci --features xml,decimal
-
     - name: Run doc tests
       run: |
         cargo test --doc --features xml
-        cargo test --doc --features xml,decimal
-
 
   test_sqlite:
     name: Test SQLite
@@ -127,14 +105,9 @@ jobs:
     - name: Run tests --features sqlite
       run: cargo nextest run --config-file ${{ github.workspace }}/.github/nextest.toml --profile ci --features sqlite
 
-    - name: Run tests --features sqlite,decimal
-      run: cargo nextest run --config-file ${{ github.workspace }}/.github/nextest.toml --profile ci --features sqlite,decimal
-
     - name: Run doc tests
       run: |
         cargo test --doc --features sqlite
-        cargo test --doc --features sqlite,decimal
-
 
   test_mysql:
     name: Test MySQL
@@ -179,14 +152,9 @@ jobs:
     - name: Run tests --features mysql
       run: cargo nextest run --config-file ${{ github.workspace }}/.github/nextest.toml --profile ci --features mysql
 
-    - name: Run tests --features mysql,decimal
-      run: cargo nextest run --config-file ${{ github.workspace }}/.github/nextest.toml --profile ci --features mysql,decimal
-
     - name: Run doc tests
       run: |
         cargo test --doc --features mysql
-        cargo test --doc --features mysql,decimal
-
 
   test_postgresql:
     name: Test PostgreSQL
@@ -234,10 +202,6 @@ jobs:
     - name: Run tests --features postgresql
       run: cargo nextest run --config-file ${{ github.workspace }}/.github/nextest.toml --profile ci --features postgresql
 
-    - name: Run tests --features postgresql,decimal
-      run: cargo nextest run --config-file ${{ github.workspace }}/.github/nextest.toml --profile ci --features postgresql,decimal
-
     - name: Run doc tests
       run: |
         cargo test --doc --features postgresql
-        cargo test --doc --features postgresql,decimal

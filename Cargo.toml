@@ -20,7 +20,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 sqlx = { version = "0.9", optional = true }
 # sqlx = { git = "https://github.com/launchbadge/sqlx.git", optional = true } # for rusqlite 0.40
 chrono = "0.4"
-rust_decimal = { version = "1.43", optional = true }
+rust_decimal = "1.43"
 roxmltree = { version = "0.21", optional = true }
 flate2 = { version = "1.1", optional = true }
 tokio = { version = "1.54", features = ["sync"] }
@@ -39,7 +39,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["async_tokio"] }
-float-cmp = "0.10"
 pretty_assertions = "1.4"
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros"] }
 test-log = { version = "0.2", default-features = false, features = ["trace"] }
@@ -53,7 +52,6 @@ sqlite = ["rusqlite", "r2d2", "tokio/rt"]
 postgresql = ["sqlx_common", "sqlx/postgres"]
 mysql = ["sqlx_common", "sqlx/mysql"]
 xml = ["roxmltree", "flate2"]
-decimal = ["rust_decimal"]
 
 [[bench]]
 name = "benchmark"

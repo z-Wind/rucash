@@ -10,20 +10,13 @@ pub(crate) mod xml;
 
 use std::future::Future;
 
+use crate::Num;
 use crate::error::Error;
 use row::{AccountRow, CommodityRow, PriceRow, QuantitySumRow, SplitRow, TransactionRow};
 
 /// Converts a `GnuCash` fraction (`num / denom`) to [`crate::Num`].
-#[cfg(not(feature = "decimal"))]
-#[allow(clippy::cast_precision_loss)]
-pub(crate) fn fraction(num: i64, denom: std::num::NonZeroI64) -> crate::Num {
-    num as f64 / denom.get() as f64
-}
-
-/// Converts a `GnuCash` fraction (`num / denom`) to [`crate::Num`].
-#[cfg(feature = "decimal")]
-pub(crate) fn fraction(num: i64, denom: std::num::NonZeroI64) -> crate::Num {
-    rust_decimal::Decimal::new(num, 0) / rust_decimal::Decimal::new(denom.get(), 0)
+pub(crate) fn fraction(num: i64, denom: std::num::NonZeroI64) -> Num {
+    Num::new(num, 0) / Num::new(denom.get(), 0)
 }
 
 /// Keeps the accounts whose name contains `needle`, ignoring case (Unicode-aware).
