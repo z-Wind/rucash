@@ -57,4 +57,3 @@ rucash = { version = "0.7", features = [ "sqlite" ] }
 -   `postgresql`: Add support for the Postgres database server.
 -   `mysql`: Add support for the MySQL database server.
 -   `xml`: Add support for xml.
--   `decimal`: Add support for Decimal.

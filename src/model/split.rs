@@ -1,4 +1,5 @@
 use chrono::{DateTime, NaiveDateTime};
+use rust_decimal::Decimal;
 use std::sync::Arc;
 use tracing::instrument;
 
@@ -76,8 +77,8 @@ where
     pub action: String,
     pub reconcile_state: ReconcileState,
     pub reconcile_datetime: Option<NaiveDateTime>,
-    pub value: crate::Decimal,
-    pub quantity: crate::Decimal,
+    pub value: Decimal,
+    pub quantity: Decimal,
     pub lot_guid: String,
 }
 
@@ -124,10 +125,11 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::Book;
     use crate::query::SplitQ;
     use crate::test_support::{CASH, Fixture, SPLIT, TRANSACTION, assert_num, backend_tests};
+
+    use super::*;
 
     #[test]
     fn test_reconcile_state_codes() {
@@ -151,6 +153,7 @@ mod tests {
         ));
         assert!("".parse::<ReconcileState>().is_err());
     }
+
     async fn from_with_query<Q: Query>(q: Q, _: &Fixture) {
         let item = SplitQ::guid(&q, SPLIT).await.unwrap().unwrap();
         let s = Split::from_row(item.clone(), Arc::new(q));

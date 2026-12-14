@@ -4,15 +4,15 @@
 //! `false`, flags become `bool`, and a zero denominator is rejected, so nothing
 //! above this layer deals with the quirks of a particular storage format.
 //! Fractions stay as `num` / `denom`; methods such as [`PriceRow::value`] turn
-//! them into a [`crate::Decimal`].
+//! them into a [`rust_decimal::Decimal`].
 //!
 //! With the `mysql` / `postgresql` features these derive [`sqlx::FromRow`], so
 //! those backends' queries must return exactly these column names and types.
 
 use chrono::NaiveDateTime;
+use rust_decimal::Decimal;
 use std::num::NonZeroI64;
 
-use crate::Decimal;
 use crate::model::ReconcileState;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Hash)]

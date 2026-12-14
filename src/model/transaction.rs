@@ -56,10 +56,11 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::Book;
     use crate::query::TransactionQ;
     use crate::test_support::{Fixture, TRANSACTION, backend_tests};
+
+    use super::*;
 
     async fn from_with_query<Q: Query>(q: Q, _: &Fixture) {
         let item = TransactionQ::guid(&q, TRANSACTION).await.unwrap().unwrap();

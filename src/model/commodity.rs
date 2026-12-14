@@ -1,5 +1,5 @@
+use rust_decimal::Decimal;
 use std::sync::Arc;
-
 use tracing::instrument;
 
 use super::wrap_all;
@@ -82,7 +82,7 @@ where
         from_mnemonic = %self.mnemonic,
         to_mnemonic = %currency.mnemonic
     ))]
-    pub async fn sell(&self, currency: &Self, book: &Book<Q>) -> Option<crate::Decimal> {
+    pub async fn sell(&self, currency: &Self, book: &Book<Q>) -> Option<Decimal> {
         book.exchange(self, currency).await
     }
 
@@ -91,7 +91,7 @@ where
         buying_mnemonic = %commodity.mnemonic,
         with_mnemonic = %self.mnemonic
     ))]
-    pub async fn buy(&self, commodity: &Self, book: &Book<Q>) -> Option<crate::Decimal> {
+    pub async fn buy(&self, commodity: &Self, book: &Book<Q>) -> Option<Decimal> {
         commodity.sell(self, book).await
     }
 }
@@ -100,9 +100,10 @@ where
 mod tests {
     use rust_decimal::Decimal;
 
-    use super::*;
     use crate::query::CommodityQ;
     use crate::test_support::{Fixture, assert_num, backend_tests};
+
+    use super::*;
 
     async fn find<Q: Query>(book: &Book<Q>, guid: &str) -> Commodity<Q> {
         book.commodities()

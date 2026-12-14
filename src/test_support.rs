@@ -59,8 +59,8 @@ pub(crate) const TRANSACTION: &str = "6c8876003c4a6026e38e3afb67d6f2b1";
 
 /// Asserts `actual == expected`, where `expected` is a decimal literal.
 #[track_caller]
-pub(crate) fn assert_num(actual: crate::Decimal, expected: &str) {
-    assert_eq!(actual, expected.parse::<rust_decimal::Decimal>().unwrap());
+pub(crate) fn assert_num(actual: Decimal, expected: &str) {
+    assert_eq!(actual, expected.parse::<Decimal>().unwrap());
 }
 
 /// Parses `YYYY-mm-dd HH:MM:SS`.
@@ -140,3 +140,4 @@ macro_rules! backend_tests {
     };
 }
 pub(crate) use backend_tests;
+use rust_decimal::Decimal;

@@ -136,8 +136,9 @@ mod tests {
     use roxmltree::Document;
     use test_log::test;
 
-    use super::*;
     use crate::model::ReconcileState;
+
+    use super::*;
 
     #[test]
     fn test_try_from_element() {

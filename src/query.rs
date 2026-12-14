@@ -99,11 +99,14 @@ pub trait TransactionQ {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use rust_decimal::Decimal;
+
     use crate::test_support::{
         ASSET, CASH, CURRENT, Fixture, PRICE, ROOT, SPLIT, TRANSACTION, assert_num, backend_tests,
         datetime,
     };
+
+    use super::*;
 
     mod name_filter {
         use super::*;
@@ -328,7 +331,7 @@ mod tests {
         expected.sort();
         latest.sort();
 
-        assert!(!latest.is_empty());
+        assert_ne!(latest, [] as [std::string::String; 0]);
         assert_eq!(latest, expected);
     }
 
@@ -338,8 +341,8 @@ mod tests {
             let splits = SplitQ::account(&q, &account.guid).await.unwrap();
             let sums = SplitQ::quantity_sums(&q, &account.guid).await.unwrap();
 
-            let by_split: crate::Decimal = splits.iter().map(SplitRow::quantity).sum();
-            let by_sum: crate::Decimal = sums.iter().map(QuantitySumRow::total).sum();
+            let by_split: Decimal = splits.iter().map(SplitRow::quantity).sum();
+            let by_sum: Decimal = sums.iter().map(QuantitySumRow::total).sum();
             assert_num(by_sum, &by_split.to_string());
             assert_eq!(sums.is_empty(), splits.is_empty(), "{}", account.name);
         }
@@ -348,11 +351,9 @@ mod tests {
         assert_eq!(cash.len(), 1);
         assert_num(cash[0].total(), "220");
 
-        assert!(
-            SplitQ::quantity_sums(&q, "no such account")
-                .await
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            SplitQ::quantity_sums(&q, "no such account").await.unwrap(),
+            [] as [row::QuantitySumRow; 0]
         );
     }
 

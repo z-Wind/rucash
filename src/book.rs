@@ -1,3 +1,4 @@
+use rust_decimal::Decimal;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::instrument;
@@ -117,7 +118,7 @@ where
         &self,
         commodity: &Commodity<Q>,
         currency: &Commodity<Q>,
-    ) -> Option<crate::Decimal> {
+    ) -> Option<Decimal> {
         let rate = self
             .exchange_graph
             .read()
@@ -141,8 +142,9 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::test_support::{Fixture, assert_num, backend_tests};
+
+    use super::*;
 
     async fn book<Q: Query>(query: Q) -> Book<Q> {
         Book::new(query).await.unwrap()

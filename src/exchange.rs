@@ -9,10 +9,10 @@
 //! 3. multiply the rates along the chosen path, giving up (`None`) on overflow.
 
 use chrono::NaiveDateTime;
+use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use tracing::instrument;
 
-use crate::Decimal;
 use crate::error::Error;
 use crate::query::{CommodityQ, PriceQ, Query};
 
@@ -224,8 +224,6 @@ impl Exchange {
 
 #[cfg(test)]
 mod tests {
-    use rust_decimal::Decimal;
-
     use crate::Book;
 
     use super::*;
@@ -376,7 +374,7 @@ mod tests {
     }
 
     /// Expected rates in `complex_sample.gnucash`, shared by every backend.
-    fn expected_rates() -> Vec<(&'static str, &'static str, crate::Decimal)> {
+    fn expected_rates() -> Vec<(&'static str, &'static str, Decimal)> {
         vec![
             ("ADF", "AED", Decimal::new(15, 1)),
             ("FOO", "FOO", Decimal::new(10, 1)),

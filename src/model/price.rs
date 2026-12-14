@@ -1,4 +1,5 @@
 use chrono::NaiveDateTime;
+use rust_decimal::Decimal;
 use std::sync::Arc;
 use tracing::instrument;
 
@@ -21,7 +22,7 @@ where
     pub datetime: NaiveDateTime,
     pub source: String,
     pub r#type: String,
-    pub value: crate::Decimal,
+    pub value: Decimal,
 }
 
 impl<Q> Price<Q>
@@ -60,10 +61,11 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::Book;
     use crate::query::PriceQ;
     use crate::test_support::{Fixture, PRICE, assert_num, backend_tests};
+
+    use super::*;
 
     async fn from_with_query<Q: Query>(q: Q, _: &Fixture) {
         let item = PriceQ::guid(&q, PRICE).await.unwrap().unwrap();
