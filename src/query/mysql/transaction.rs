@@ -41,15 +41,11 @@ impl TransactionQ for MySQLQuery {
     }
 }
 
-#[cfg(test)]
+// Checks the SQL against the database schema at compile time.
+#[cfg(all(test, feature = "schema"))]
 mod tests {
-    #[allow(unused_imports)]
-    use super::*;
-    #[cfg(feature = "schema")]
     use chrono::NaiveDateTime;
 
-    #[cfg(feature = "schema")]
-    // test schemas on compile time
     #[allow(dead_code)]
     fn test_transaction_schemas() {
         let _ = sqlx::query!(

@@ -155,7 +155,7 @@ impl Exchange {
     #[instrument(skip(self))]
     pub(crate) fn rate(&self, from: &str, to: &str) -> Option<Decimal> {
         if from == to {
-            return Some(num_traits::one());
+            return Some(Decimal::ONE);
         }
 
         let Some(oldest) = self.freshest_bottleneck(from, to) else {
@@ -164,7 +164,7 @@ impl Exchange {
         };
         let path = self.shortest_path(from, to, oldest)?;
 
-        let rate = path.windows(2).try_fold(num_traits::one(), |acc, step| {
+        let rate = path.windows(2).try_fold(Decimal::ONE, |acc, step| {
             arith::mul(acc, self.graph[step[0]][step[1]].rate)
         });
         if let Some(rate) = rate {

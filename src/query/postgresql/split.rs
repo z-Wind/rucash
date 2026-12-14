@@ -67,15 +67,11 @@ impl SplitQ for PostgreSQLQuery {
     }
 }
 
-#[cfg(test)]
+// Checks the SQL against the database schema at compile time.
+#[cfg(all(test, feature = "schema"))]
 mod tests {
-    #[allow(unused_imports)]
-    use super::*;
-    #[cfg(feature = "schema")]
     use chrono::NaiveDateTime;
 
-    #[cfg(feature = "schema")]
-    // test schemas on compile time
     // `query!` rather than `query_as!(Split, ..)`: the macro assigns fields with
     // `.into()`, which cannot express the fallible i64 -> NonZeroI64 conversion
     // that `FromRow` performs via `#[sqlx(try_from = "i64")]`.
