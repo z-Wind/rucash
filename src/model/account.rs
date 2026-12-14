@@ -104,8 +104,9 @@ where
 
     /// Balance of this account and all its descendants, converted into `target`.
     ///
-    /// Each subaccount is converted into its parent's commodity on the way up,
-    /// using the book's exchange rates (see [`Book::exchange`]).
+    /// Every account in the tree is converted straight into `target`, using the
+    /// book's exchange rates (see [`Book::exchange`]), so the result does not
+    /// depend on how the accounts are nested.
     #[instrument(skip(self, target, book), fields(account_guid = %self.guid, target = %target.mnemonic))]
     pub async fn balance_in(
         &self,
@@ -133,12 +134,13 @@ where
             commodities,
             exchange: &exchange,
         };
-        let own = if self.commodity_guid.is_empty() {
+        // An account without a commodity (the root) counts in `target`.
+        let commodity = if self.commodity_guid.is_empty() {
             &target.guid
         } else {
             &self.commodity_guid
         };
-        tree.balance(&self.guid, own, &target.guid).await
+        tree.balance(&self.guid, commodity, &target.guid).await
     }
 }
 
@@ -151,36 +153,40 @@ struct Tree<'a, Q: Query> {
 }
 
 impl<Q: Query> Tree<'_, Q> {
-    /// Balance of the subtree at `guid`, whose commodity is `own`, in `target`
-    /// (both commodity guids).
-    async fn balance(&self, guid: &str, own: &str, target: &str) -> Result<Decimal, Error> {
-        let mut net: Decimal = SplitQ::quantity_sums(self.query, guid)
+    /// Balance of the subtree at `guid`, an account in commodity `commodity`,
+    /// expressed in `target` (both commodity guids).
+    async fn balance(&self, guid: &str, commodity: &str, target: &str) -> Result<Decimal, Error> {
+        let quantity: Decimal = SplitQ::quantity_sums(self.query, guid)
             .await?
             .into_iter()
             .map(|s| s.total())
             .sum();
+        let mut total = self.convert(quantity, commodity, target)?;
 
         for child in self.children.get(guid).into_iter().flatten() {
             // An account without a commodity (e.g. a placeholder) counts in its parent's.
             let child_commodity = if child.commodity_guid.is_empty() {
-                own
+                commodity
             } else {
                 &child.commodity_guid
             };
-            net += Box::pin(self.balance(&child.guid, child_commodity, own)).await?;
+            total += Box::pin(self.balance(&child.guid, child_commodity, target)).await?;
         }
+        Ok(total)
+    }
 
-        if own == target {
-            return Ok(net);
+    fn convert(&self, amount: Decimal, from: &str, to: &str) -> Result<Decimal, Error> {
+        if from == to {
+            return Ok(amount);
         }
         let rate = self
             .exchange
-            .rate(own, target)
+            .rate(from, to)
             .ok_or_else(|| Error::NoExchangeRate {
-                from: self.mnemonic(own),
-                to: self.mnemonic(target),
+                from: self.mnemonic(from),
+                to: self.mnemonic(to),
             })?;
-        Ok(net * rate)
+        Ok(amount * rate)
     }
 
     fn mnemonic(&self, guid: &str) -> String {
