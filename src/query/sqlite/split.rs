@@ -114,6 +114,49 @@ mod tests {
 
     use super::*;
 
+    fn sums_of(rows: &[(i64, i64)]) -> Result<Vec<(i64, i64)>, rusqlite::Error> {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE splits (account_guid TEXT, quantity_num INTEGER, quantity_denom INTEGER)",
+        )
+        .unwrap();
+        for (num, denom) in rows {
+            conn.execute(
+                "INSERT INTO splits VALUES ('a', ?1, ?2), ('other', 999, 1)",
+                (num, denom),
+            )
+            .unwrap();
+        }
+        let mut stmt = conn.prepare(SUMS)?;
+        let mut rows = stmt.query(["a"])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let sum = QuantitySumRow::try_from(row)?;
+            out.push((sum.num, sum.denom.get()));
+        }
+        out.sort_unstable();
+        Ok(out)
+    }
+
+    #[test]
+    fn test_sums_group_by_denominator_and_ignore_other_accounts() {
+        assert_eq!(
+            sums_of(&[(100, 100), (-30, 100), (5, 1)]).unwrap(),
+            [(5, 1), (70, 100)]
+        );
+        assert!(sums_of(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_sums_reject_a_zero_denominator() {
+        assert!(sums_of(&[(1, 0)]).is_err());
+    }
+
+    #[test]
+    fn test_sums_overflow_is_an_error_not_a_wraparound() {
+        assert!(sums_of(&[(i64::MAX, 100), (1, 100)]).is_err());
+    }
+
     #[test]
     fn test_try_from_row_reconcile_state() {
         let conn = Connection::open_in_memory().unwrap();

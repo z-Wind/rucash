@@ -291,5 +291,83 @@ mod tests {
         );
     }
 
-    backend_tests!(from_with_query, relations, balance);
+    /// Independent oracle: an account's balance is its own splits converted
+    /// at the book's rate plus the balances of its children.
+    async fn balance_is_own_plus_children<Q: Query>(q: Q, _: &Fixture) {
+        let book = Book::new(q).await.unwrap();
+        let eur = named(&book, "Asset").await.commodity().await.unwrap();
+        let accounts = book.accounts().await.unwrap();
+        let tolerance = Decimal::new(1, 6);
+
+        let mut checked = 0;
+        for account in accounts.iter().filter(|a| !a.commodity_guid.is_empty()) {
+            let commodity = account.commodity().await.unwrap();
+            let rate = if commodity.guid == eur.guid {
+                Decimal::ONE
+            } else {
+                match book.exchange(&commodity, &eur).await {
+                    Some(rate) => rate,
+                    None => continue,
+                }
+            };
+            let own: Decimal = account
+                .splits()
+                .await
+                .unwrap()
+                .iter()
+                .map(|s| s.quantity)
+                .sum();
+
+            let mut expected = own * rate;
+            for child in accounts.iter().filter(|c| c.parent_guid == account.guid) {
+                expected += child.balance_in(&eur, &book).await.unwrap();
+            }
+            let actual = account.balance_in(&eur, &book).await.unwrap();
+            assert!(
+                (actual - expected).abs() < tolerance,
+                "{}: balance_in {actual} != own + children {expected}",
+                account.name
+            );
+            checked += 1;
+        }
+        assert!(checked >= 5, "only {checked} accounts were checked");
+    }
+
+    async fn balance_of_a_leaf_is_the_sum_of_its_splits<Q: Query>(q: Q, _: &Fixture) {
+        let book = Book::new(q).await.unwrap();
+        let cash = named(&book, "Cash").await;
+        let own: Decimal = cash
+            .splits()
+            .await
+            .unwrap()
+            .iter()
+            .map(|s| s.quantity)
+            .sum();
+        assert_num(own, "220");
+        assert_eq!(cash.balance(&book).await.unwrap(), own);
+    }
+
+    async fn balance_without_a_rate_is_an_error<Q: Query>(q: Q, _: &Fixture) {
+        let book = Book::new(q).await.unwrap();
+        let cash = named(&book, "Cash").await;
+        let eur = cash.commodity().await.unwrap();
+
+        // A commodity that no price mentions cannot be reached from EUR.
+        let mut target = eur.clone();
+        target.guid = "commodity-without-prices".to_string();
+        assert!(book.exchange(&eur, &target).await.is_none());
+        assert!(matches!(
+            cash.balance_in(&target, &book).await,
+            Err(Error::NoExchangeRate { .. })
+        ));
+    }
+
+    backend_tests!(
+        from_with_query,
+        relations,
+        balance,
+        balance_is_own_plus_children,
+        balance_of_a_leaf_is_the_sum_of_its_splits,
+        balance_without_a_rate_is_an_error
+    );
 }

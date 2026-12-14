@@ -435,10 +435,13 @@ pub(super) fn parse_fraction(
 
 #[cfg(test)]
 mod tests {
+    use rust_decimal::Decimal;
     use std::fs::File;
     use std::time::Duration;
     use std::{env, process};
     use test_log::test;
+
+    use crate::query::PriceQ;
 
     use super::*;
 
@@ -491,6 +494,105 @@ mod tests {
             .unwrap();
         query.update_cache().unwrap();
         assert_eq!(mtime(&query), older);
+
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    fn price(guid: &str, commodity: &str, currency: &str, date: &str, num: i64) -> Arc<PriceRow> {
+        Arc::new(PriceRow {
+            guid: guid.to_string(),
+            commodity_guid: commodity.to_string(),
+            currency_guid: currency.to_string(),
+            date: NaiveDateTime::parse_from_str(date, "%Y-%m-%d %H:%M:%S").unwrap(),
+            source: String::new(),
+            r#type: String::new(),
+            value_num: num,
+            value_denom: NonZeroI64::MIN,
+        })
+    }
+
+    #[test]
+    fn test_latest_prices_keeps_the_newest_per_pair_and_all_ties() {
+        let prices: HashMap<String, Arc<PriceRow>> = [
+            price("old", "a", "b", "2020-01-01 00:00:00", 1),
+            price("new", "a", "b", "2021-01-01 00:00:00", 2),
+            price("tie1", "c", "b", "2021-01-01 00:00:00", 3),
+            price("tie2", "c", "b", "2021-01-01 00:00:00", 4),
+            price("rev", "b", "a", "2019-01-01 00:00:00", 5),
+        ]
+        .into_iter()
+        .map(|p| (p.guid.clone(), p))
+        .collect();
+
+        let mut guids: Vec<_> = latest_prices(&prices)
+            .iter()
+            .map(|p| p.guid.clone())
+            .collect();
+        guids.sort_unstable();
+        assert_eq!(guids, ["new", "rev", "tie1", "tie2"]);
+        assert!(latest_prices(&HashMap::new()).is_empty());
+    }
+
+    /// Rewrites the book's file and moves its mtime forward, as a save from
+    /// `GnuCash` would.
+    fn rewrite(path: &Path, edit: impl FnOnce(String) -> String) {
+        let text = fs::read_to_string(path).unwrap();
+        let edited = edit(text.clone());
+        assert_ne!(text, edited, "the edit changed nothing");
+        let before = fs::metadata(path).unwrap().modified().unwrap();
+        fs::write(path, edited).unwrap();
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(before + Duration::from_hours(1))
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_queries_see_a_file_changed_after_opening() {
+        let path = temp_sample("reload", true);
+        let query = XMLQuery::new(path.to_str().unwrap()).unwrap();
+        let count = |q: &XMLQuery| {
+            let q = q.clone();
+            async move { PriceQ::all(&q).await.unwrap().len() }
+        };
+        let before = count(&query).await;
+
+        rewrite(&path, |text| {
+            let start = text.find("  <price>\n").unwrap();
+            let end = start + text[start..].find("</price>\n").unwrap() + "</price>\n".len();
+            format!("{}{}", &text[..start], &text[end..])
+        });
+        assert_eq!(count(&query).await, before - 1);
+
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_book_keeps_old_rates_until_the_graph_is_updated() {
+        let path = temp_sample("graph", true);
+        let book = crate::Book::new(XMLQuery::new(path.to_str().unwrap()).unwrap())
+            .await
+            .unwrap();
+        let commodity = |mnemonic: &'static str| {
+            let book = &book;
+            async move {
+                let all = book.commodities().await.unwrap();
+                all.into_iter().find(|c| c.mnemonic == mnemonic).unwrap()
+            }
+        };
+        let (adf, aed) = (commodity("ADF").await, commodity("AED").await);
+        assert_eq!(book.exchange(&adf, &aed).await, Some(Decimal::new(15, 1)));
+
+        // ADF -> AED is quoted 3/2 in the file; change it to 5/2.
+        rewrite(&path, |text| {
+            text.replacen("<price:value>3/2<", "<price:value>5/2<", 1)
+        });
+        assert_eq!(book.exchange(&adf, &aed).await, Some(Decimal::new(15, 1)));
+
+        book.update_exchange_graph().await.unwrap();
+        assert_eq!(book.exchange(&adf, &aed).await, Some(Decimal::new(25, 1)));
 
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }

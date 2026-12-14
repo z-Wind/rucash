@@ -177,3 +177,82 @@ impl QuantitySumRow {
         ratio(self.num, self.denom)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nz(n: i64) -> NonZeroI64 {
+        NonZeroI64::new(n).unwrap()
+    }
+
+    fn price(num: i64, denom: i64) -> PriceRow {
+        PriceRow {
+            guid: String::new(),
+            commodity_guid: String::new(),
+            currency_guid: String::new(),
+            date: NaiveDateTime::default(),
+            source: String::new(),
+            r#type: String::new(),
+            value_num: num,
+            value_denom: nz(denom),
+        }
+    }
+
+    fn split(value: (i64, i64), quantity: (i64, i64)) -> SplitRow {
+        SplitRow {
+            guid: String::new(),
+            tx_guid: String::new(),
+            account_guid: String::new(),
+            memo: String::new(),
+            action: String::new(),
+            reconcile_state: ReconcileState::default(),
+            reconcile_date: None,
+            value_num: value.0,
+            value_denom: nz(value.1),
+            quantity_num: quantity.0,
+            quantity_denom: nz(quantity.1),
+            lot_guid: String::new(),
+        }
+    }
+
+    #[test]
+    fn price_value_is_num_over_denom() {
+        assert_eq!(price(3, 2).value(), Decimal::new(15, 1));
+    }
+
+    #[test]
+    fn split_value_and_quantity_use_their_own_fractions() {
+        let split = split((150, 100), (-7, 100));
+        assert_eq!(split.value(), Decimal::new(15, 1));
+        assert_eq!(split.quantity(), Decimal::new(-7, 2));
+    }
+
+    #[test]
+    fn quantity_sum_total() {
+        let sum = QuantitySumRow {
+            num: 220,
+            denom: nz(100),
+        };
+        assert_eq!(sum.total(), Decimal::new(22, 1));
+    }
+
+    #[test]
+    fn negative_denominator_flips_the_sign() {
+        assert_eq!(ratio(5, nz(-2)), Decimal::new(-25, 1));
+    }
+
+    #[test]
+    fn ratio_is_exact_for_decimal_fractions_and_close_for_the_rest() {
+        assert_eq!(ratio(1, nz(8)), Decimal::new(125, 3));
+        assert!((ratio(1, nz(3)) * Decimal::from(3) - Decimal::ONE).abs() < Decimal::new(1, 20));
+    }
+
+    #[test]
+    fn extreme_values_do_not_panic() {
+        assert_eq!(ratio(i64::MAX, nz(i64::MAX)), Decimal::ONE);
+        assert_eq!(ratio(i64::MIN, nz(1)), Decimal::from(i64::MIN));
+        assert_eq!(ratio(i64::MIN, nz(-1)), -Decimal::from(i64::MIN));
+        assert!(ratio(1, nz(i64::MAX)) > Decimal::ZERO);
+    }
+}

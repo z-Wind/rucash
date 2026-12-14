@@ -3,6 +3,7 @@
 use roxmltree::Node;
 use std::collections::BTreeMap;
 use std::num::NonZeroI64;
+use std::sync::Arc;
 use tracing::instrument;
 
 use super::XMLQuery;
@@ -112,18 +113,25 @@ impl SplitQ for XMLQuery {
     #[instrument(skip(self))]
     async fn quantity_sums(&self, account_guid: &str) -> Result<Vec<QuantitySumRow>, Error> {
         let cache = self.cache()?;
-        let mut sums: BTreeMap<NonZeroI64, i64> = BTreeMap::new();
-        for split in cache.account_splits.get(account_guid).into_iter().flatten() {
-            let sum = sums.entry(split.quantity_denom).or_default();
-            *sum = sum
-                .checked_add(split.quantity_num)
-                .ok_or_else(|| Error::Internal("split quantity sum overflows i64".to_string()))?;
-        }
-        Ok(sums
-            .into_iter()
-            .map(|(denom, num)| QuantitySumRow { num, denom })
-            .collect())
+        sum_quantities(cache.account_splits.get(account_guid).into_iter().flatten())
     }
+}
+
+/// Exact totals of the splits' quantities, one entry per `quantity_denom`.
+fn sum_quantities<'a>(
+    splits: impl IntoIterator<Item = &'a Arc<SplitRow>>,
+) -> Result<Vec<QuantitySumRow>, Error> {
+    let mut sums: BTreeMap<NonZeroI64, i64> = BTreeMap::new();
+    for split in splits {
+        let sum = sums.entry(split.quantity_denom).or_default();
+        *sum = sum
+            .checked_add(split.quantity_num)
+            .ok_or_else(|| Error::Internal("split quantity sum overflows i64".to_string()))?;
+    }
+    Ok(sums
+        .into_iter()
+        .map(|(denom, num)| QuantitySumRow { num, denom })
+        .collect())
 }
 
 #[cfg(test)]
@@ -135,6 +143,52 @@ mod tests {
     use crate::model::ReconcileState;
 
     use super::*;
+
+    fn split(num: i64, denom: i64) -> Arc<SplitRow> {
+        Arc::new(SplitRow {
+            guid: String::new(),
+            tx_guid: String::new(),
+            account_guid: String::new(),
+            memo: String::new(),
+            action: String::new(),
+            reconcile_state: ReconcileState::default(),
+            reconcile_date: None,
+            value_num: 0,
+            value_denom: NonZeroI64::MIN,
+            quantity_num: num,
+            quantity_denom: NonZeroI64::new(denom).unwrap(),
+            lot_guid: String::new(),
+        })
+    }
+
+    fn sums(splits: &[Arc<SplitRow>]) -> Result<Vec<(i64, i64)>, Error> {
+        sum_quantities(splits).map(|rows| rows.iter().map(|r| (r.num, r.denom.get())).collect())
+    }
+
+    #[test]
+    fn test_sum_quantities_groups_by_denominator() {
+        let splits = [split(100, 100), split(-30, 100), split(5, 1), split(7, 1)];
+        assert_eq!(sums(&splits).unwrap(), [(12, 1), (70, 100)]);
+    }
+
+    #[test]
+    fn test_sum_quantities_of_nothing_is_empty() {
+        assert!(sums(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_sum_quantities_keeps_exact_zero_totals() {
+        assert_eq!(sums(&[split(5, 100), split(-5, 100)]).unwrap(), [(0, 100)]);
+    }
+
+    #[test]
+    fn test_sum_quantities_overflow_is_an_error() {
+        let splits = [split(i64::MAX, 100), split(1, 100)];
+        assert!(matches!(sums(&splits), Err(Error::Internal(_))));
+        // different denominators are separate totals and cannot overflow each other
+        let splits = [split(i64::MAX, 100), split(1, 10)];
+        assert_eq!(sums(&splits).unwrap(), [(1, 10), (i64::MAX, 100)]);
+    }
 
     #[test]
     fn test_try_from_element() {
