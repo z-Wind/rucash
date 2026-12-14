@@ -34,7 +34,6 @@ tracing = { version = "0.1", features = ["log"] }
 
 [lib]
 name = "rucash"
-crate-type = ["cdylib", "rlib"]
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["async_tokio"] }
