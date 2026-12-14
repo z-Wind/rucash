@@ -10,14 +10,8 @@ pub(crate) mod xml;
 
 use std::future::Future;
 
-use crate::Decimal;
 use crate::error::Error;
 use row::{AccountRow, CommodityRow, PriceRow, QuantitySumRow, SplitRow, TransactionRow};
-
-/// Converts a `GnuCash` fraction (`num / denom`) to [`crate::Decimal`].
-pub(crate) fn fraction(num: i64, denom: std::num::NonZeroI64) -> Decimal {
-    Decimal::new(num, 0) / Decimal::new(denom.get(), 0)
-}
 
 /// Keeps the accounts whose name contains `needle`, ignoring case (Unicode-aware).
 ///
@@ -208,7 +202,7 @@ mod tests {
         assert_eq!(PriceQ::all(&q).await.unwrap().len(), 5);
 
         let price = PriceQ::guid(&q, PRICE).await.unwrap().unwrap();
-        assert_num(fraction(price.value_num, price.value_denom), "1.5");
+        assert_num(price.value(), "1.5");
 
         let by_commodity = PriceQ::commodity(&q, f.adf).await.unwrap();
         assert_eq!(
@@ -236,7 +230,7 @@ mod tests {
         assert_eq!(SplitQ::all(&q).await.unwrap().len(), 25);
 
         let split = SplitQ::guid(&q, SPLIT).await.unwrap().unwrap();
-        assert_num(fraction(split.value_num, split.value_denom), "150");
+        assert_num(split.value(), "150");
 
         assert_eq!(SplitQ::account(&q, CASH).await.unwrap().len(), 3);
         assert_eq!(SplitQ::transaction(&q, TRANSACTION).await.unwrap().len(), 2);
@@ -290,7 +284,7 @@ mod tests {
         assert_eq!(p.date, datetime("2018-02-20 23:00:00"));
         assert_eq!(p.source, "user:price-editor");
         assert_eq!(p.r#type, "unknown");
-        assert_num(fraction(p.value_num, p.value_denom), "1.5");
+        assert_num(p.value(), "1.5");
     }
 
     async fn split_t<Q: Query>(q: Q, _: &Fixture) {
@@ -306,8 +300,8 @@ mod tests {
             crate::model::ReconcileState::NotReconciled
         );
         assert_eq!(s.lot_guid, "");
-        assert_num(fraction(s.value_num, s.value_denom), "150");
-        assert_num(fraction(s.quantity_num, s.quantity_denom), "150");
+        assert_num(s.value(), "150");
+        assert_num(s.quantity(), "150");
     }
 
     /// `latest` is each pair's newest price(s): the same rows a full scan finds.
@@ -344,18 +338,15 @@ mod tests {
             let splits = SplitQ::account(&q, &account.guid).await.unwrap();
             let sums = SplitQ::quantity_sums(&q, &account.guid).await.unwrap();
 
-            let by_split: crate::Decimal = splits
-                .iter()
-                .map(|s| fraction(s.quantity_num, s.quantity_denom))
-                .sum();
-            let by_sum: crate::Decimal = sums.iter().map(|s| fraction(s.num, s.denom)).sum();
+            let by_split: crate::Decimal = splits.iter().map(SplitRow::quantity).sum();
+            let by_sum: crate::Decimal = sums.iter().map(QuantitySumRow::total).sum();
             assert_num(by_sum, &by_split.to_string());
             assert_eq!(sums.is_empty(), splits.is_empty(), "{}", account.name);
         }
 
         let cash = SplitQ::quantity_sums(&q, CASH).await.unwrap();
         assert_eq!(cash.len(), 1);
-        assert_num(fraction(cash[0].num, cash[0].denom), "220");
+        assert_num(cash[0].total(), "220");
 
         assert!(
             SplitQ::quantity_sums(&q, "no such account")

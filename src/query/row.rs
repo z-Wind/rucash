@@ -3,8 +3,8 @@
 //! A backend only has to fill these in: `NULL` becomes an empty string or
 //! `false`, flags become `bool`, and a zero denominator is rejected, so nothing
 //! above this layer deals with the quirks of a particular storage format.
-//! Fractions stay as `num` / `denom`; [`crate::query::fraction`] turns them
-//! into a [`crate::Decimal`].
+//! Fractions stay as `num` / `denom`; methods such as [`PriceRow::value`] turn
+//! them into a [`crate::Decimal`].
 //!
 //! With the `mysql` / `postgresql` features these derive [`sqlx::FromRow`], so
 //! those backends' queries must return exactly these column names and types.
@@ -12,6 +12,7 @@
 use chrono::NaiveDateTime;
 use std::num::NonZeroI64;
 
+use crate::Decimal;
 use crate::model::ReconcileState;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Hash)]
@@ -140,4 +141,39 @@ pub struct QuantitySumRow {
     pub num: i64,
     #[cfg_attr(any(feature = "mysql", feature = "postgresql"), sqlx(try_from = "i64"))]
     pub denom: NonZeroI64,
+}
+
+/// `num / denom` as an exact decimal.
+fn ratio(num: i64, denom: NonZeroI64) -> Decimal {
+    Decimal::new(num, 0) / Decimal::new(denom.get(), 0)
+}
+
+impl PriceRow {
+    /// The price: how much currency one unit of the commodity is worth.
+    #[must_use]
+    pub fn value(&self) -> Decimal {
+        ratio(self.value_num, self.value_denom)
+    }
+}
+
+impl SplitRow {
+    /// The amount in the transaction's currency.
+    #[must_use]
+    pub fn value(&self) -> Decimal {
+        ratio(self.value_num, self.value_denom)
+    }
+
+    /// The amount in the account's commodity.
+    #[must_use]
+    pub fn quantity(&self) -> Decimal {
+        ratio(self.quantity_num, self.quantity_denom)
+    }
+}
+
+impl QuantitySumRow {
+    /// The total quantity.
+    #[must_use]
+    pub fn total(&self) -> Decimal {
+        ratio(self.num, self.denom)
+    }
 }

@@ -6,7 +6,7 @@ use super::required;
 use crate::error::Error;
 use crate::model::{Account, Transaction};
 use crate::query::row::SplitRow;
-use crate::query::{AccountQ, Query, TransactionQ, fraction};
+use crate::query::{AccountQ, Query, TransactionQ};
 
 /// Reconciliation state of a split, as stored by `GnuCash` (`n`/`c`/`y`/`f`/`v`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -87,6 +87,7 @@ where
 {
     pub(crate) fn from_row(row: SplitRow, query: Arc<Q>) -> Self {
         // `GnuCash` writes the Unix epoch for "never reconciled" in SQL books.
+        let (value, quantity) = (row.value(), row.quantity());
         let reconcile_datetime = row
             .reconcile_date
             .filter(|d| d.and_utc() != DateTime::UNIX_EPOCH);
@@ -101,8 +102,8 @@ where
             reconcile_state: row.reconcile_state,
             reconcile_datetime,
             lot_guid: row.lot_guid,
-            value: fraction(row.value_num, row.value_denom),
-            quantity: fraction(row.quantity_num, row.quantity_denom),
+            value,
+            quantity,
         }
     }
 

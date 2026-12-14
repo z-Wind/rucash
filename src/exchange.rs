@@ -14,27 +14,11 @@ use tracing::instrument;
 
 use crate::Decimal;
 use crate::error::Error;
-use crate::query::{CommodityQ, PriceQ, Query, fraction};
+use crate::query::{CommodityQ, PriceQ, Query};
 
-/// Arithmetic on rates. `Decimal` panics on some operations and has checked
-/// variants for them, so every operation that can go wrong is funnelled through here.
-mod arith {
-    use crate::Decimal;
-
-    /// A usable rate is strictly positive.
-    pub(super) fn is_valid_rate(value: Decimal) -> bool {
-        value > Decimal::ZERO
-    }
-
-    /// `a * b`, or `None` if the result overflows or underflows to zero.
-    pub(super) fn mul(a: Decimal, b: Decimal) -> Option<Decimal> {
-        a.checked_mul(b).filter(|&x| is_valid_rate(x))
-    }
-
-    /// `1 / a`, or `None` if the result is not a usable rate.
-    pub(super) fn recip(a: Decimal) -> Option<Decimal> {
-        Decimal::ONE.checked_div(a).filter(|&x| is_valid_rate(x))
-    }
+/// `Some(rate)` if it is a usable rate, i.e. strictly positive.
+fn usable(rate: Decimal) -> Option<Decimal> {
+    (rate > Decimal::ZERO).then_some(rate)
 }
 
 /// The parts of a price that the exchange graph needs.
@@ -97,7 +81,7 @@ impl Exchange {
                     }
                 }
                 Ok(PriceRecord {
-                    value: fraction(p.value_num, p.value_denom),
+                    value: p.value(),
                     guid: p.guid,
                     commodity_guid: p.commodity_guid,
                     currency_guid: p.currency_guid,
@@ -133,7 +117,7 @@ impl Exchange {
         };
 
         for p in prices {
-            let Some(inverse) = arith::recip(p.value) else {
+            let Some(inverse) = Decimal::ONE.checked_div(p.value).and_then(usable) else {
                 tracing::warn!(
                     price = p.guid,
                     value = ?p.value,
@@ -165,7 +149,8 @@ impl Exchange {
         let path = self.shortest_path(from, to, oldest)?;
 
         let rate = path.windows(2).try_fold(Decimal::ONE, |acc, step| {
-            arith::mul(acc, self.graph[step[0]][step[1]].rate)
+            acc.checked_mul(self.graph[step[0]][step[1]].rate)
+                .and_then(usable)
         });
         if let Some(rate) = rate {
             tracing::debug!(?rate, %oldest, hops = path.len() - 1, "exchange rate found");

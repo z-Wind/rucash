@@ -9,7 +9,7 @@ use crate::error::Error;
 use crate::exchange::Exchange;
 use crate::model::{Commodity, Split};
 use crate::query::row::{AccountRow, CommodityRow};
-use crate::query::{AccountQ, CommodityQ, Query, SplitQ, fraction};
+use crate::query::{AccountQ, CommodityQ, Query, SplitQ};
 
 #[derive(Clone, Debug)]
 pub struct Account<Q>
@@ -157,7 +157,7 @@ impl<Q: Query> Tree<'_, Q> {
         let mut net: crate::Decimal = SplitQ::quantity_sums(self.query, guid)
             .await?
             .into_iter()
-            .map(|s| fraction(s.num, s.denom))
+            .map(|s| s.total())
             .sum();
 
         for child in self.children.get(guid).into_iter().flatten() {

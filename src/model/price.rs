@@ -6,7 +6,7 @@ use super::required;
 use crate::error::Error;
 use crate::model::Commodity;
 use crate::query::row::PriceRow;
-use crate::query::{CommodityQ, Query, fraction};
+use crate::query::{CommodityQ, Query};
 
 #[derive(Clone, Debug)]
 pub struct Price<Q>
@@ -29,6 +29,7 @@ where
     Q: Query,
 {
     pub(crate) fn from_row(row: PriceRow, query: Arc<Q>) -> Self {
+        let value = row.value();
         Self {
             query,
 
@@ -38,7 +39,7 @@ where
             datetime: row.date,
             source: row.source,
             r#type: row.r#type,
-            value: fraction(row.value_num, row.value_denom),
+            value,
         }
     }
 
