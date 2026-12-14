@@ -12,28 +12,28 @@ use chrono::NaiveDateTime;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use tracing::instrument;
 
-use crate::Num;
+use crate::Decimal;
 use crate::error::Error;
 use crate::query::{CommodityQ, PriceQ, Query, fraction};
 
 /// Arithmetic on rates. `Decimal` panics on some operations and has checked
 /// variants for them, so every operation that can go wrong is funnelled through here.
 mod arith {
-    use crate::Num;
+    use crate::Decimal;
 
     /// A usable rate is strictly positive.
-    pub(super) fn is_valid_rate(value: Num) -> bool {
-        value > Num::ZERO
+    pub(super) fn is_valid_rate(value: Decimal) -> bool {
+        value > Decimal::ZERO
     }
 
     /// `a * b`, or `None` if the result overflows or underflows to zero.
-    pub(super) fn mul(a: Num, b: Num) -> Option<Num> {
+    pub(super) fn mul(a: Decimal, b: Decimal) -> Option<Decimal> {
         a.checked_mul(b).filter(|&x| is_valid_rate(x))
     }
 
     /// `1 / a`, or `None` if the result is not a usable rate.
-    pub(super) fn recip(a: Num) -> Option<Num> {
-        Num::ONE.checked_div(a).filter(|&x| is_valid_rate(x))
+    pub(super) fn recip(a: Decimal) -> Option<Decimal> {
+        Decimal::ONE.checked_div(a).filter(|&x| is_valid_rate(x))
     }
 }
 
@@ -43,14 +43,14 @@ struct PriceRecord {
     guid: String,
     commodity_guid: String,
     currency_guid: String,
-    value: Num,
+    value: Decimal,
     date: NaiveDateTime,
 }
 
 /// One directed edge: `1 from = rate to`, as quoted on `date`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Quote {
-    rate: Num,
+    rate: Decimal,
     date: NaiveDateTime,
 }
 
@@ -125,7 +125,7 @@ impl Exchange {
         prices.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.guid.cmp(&b.guid)));
 
         let mut graph = Graph::new();
-        let mut add = |from: &str, to: &str, rate: Num, date: NaiveDateTime| {
+        let mut add = |from: &str, to: &str, rate: Decimal, date: NaiveDateTime| {
             graph
                 .entry(from.to_string())
                 .or_default()
@@ -153,7 +153,7 @@ impl Exchange {
     ///
     /// Returns `None` if no conversion path exists or the rate overflows.
     #[instrument(skip(self))]
-    pub(crate) fn rate(&self, from: &str, to: &str) -> Option<Num> {
+    pub(crate) fn rate(&self, from: &str, to: &str) -> Option<Decimal> {
         if from == to {
             return Some(num_traits::one());
         }
@@ -250,7 +250,7 @@ mod tests {
 
         use super::*;
 
-        fn n(x: i32) -> Num {
+        fn n(x: i32) -> Decimal {
             Decimal::from(x)
         }
 
@@ -263,7 +263,7 @@ mod tests {
         }
 
         /// `(commodity, currency, value, day)`; GUIDs are assigned in order.
-        fn exchange(prices: &[(&str, &str, Num, u32)]) -> Exchange {
+        fn exchange(prices: &[(&str, &str, Decimal, u32)]) -> Exchange {
             Exchange::from_prices(
                 prices
                     .iter()
@@ -355,7 +355,7 @@ mod tests {
 
         /// A chain `N0 -> N1 -> ... -> N{len}` where every step multiplies by 1e9,
         /// enough to overflow `Decimal` (~7.9e28).
-        fn overflowing_chain(len: u32) -> Vec<(String, String, Num, u32)> {
+        fn overflowing_chain(len: u32) -> Vec<(String, String, Decimal, u32)> {
             (0..len)
                 .map(|i| (format!("N{i}"), format!("N{}", i + 1), n(1_000_000_000), 1))
                 .collect()
@@ -391,7 +391,7 @@ mod tests {
     }
 
     /// Expected rates in `complex_sample.gnucash`, shared by every backend.
-    fn expected_rates() -> Vec<(&'static str, &'static str, crate::Num)> {
+    fn expected_rates() -> Vec<(&'static str, &'static str, crate::Decimal)> {
         vec![
             ("ADF", "AED", Decimal::new(15, 1)),
             ("FOO", "FOO", Decimal::new(10, 1)),

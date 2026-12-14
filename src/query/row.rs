@@ -4,7 +4,7 @@
 //! `false`, flags become `bool`, and a zero denominator is rejected, so nothing
 //! above this layer deals with the quirks of a particular storage format.
 //! Fractions stay as `num` / `denom`; [`crate::query::fraction`] turns them
-//! into a [`crate::Num`].
+//! into a [`crate::Decimal`].
 //!
 //! With the `mysql` / `postgresql` features these derive [`sqlx::FromRow`], so
 //! those backends' queries must return exactly these column names and types.

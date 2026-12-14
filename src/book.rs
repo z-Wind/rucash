@@ -117,7 +117,7 @@ where
         &self,
         commodity: &Commodity<Q>,
         currency: &Commodity<Q>,
-    ) -> Option<crate::Num> {
+    ) -> Option<crate::Decimal> {
         let rate = self
             .exchange_graph
             .read()

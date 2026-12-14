@@ -10,13 +10,13 @@ pub(crate) mod xml;
 
 use std::future::Future;
 
-use crate::Num;
+use crate::Decimal;
 use crate::error::Error;
 use row::{AccountRow, CommodityRow, PriceRow, QuantitySumRow, SplitRow, TransactionRow};
 
-/// Converts a `GnuCash` fraction (`num / denom`) to [`crate::Num`].
-pub(crate) fn fraction(num: i64, denom: std::num::NonZeroI64) -> Num {
-    Num::new(num, 0) / Num::new(denom.get(), 0)
+/// Converts a `GnuCash` fraction (`num / denom`) to [`crate::Decimal`].
+pub(crate) fn fraction(num: i64, denom: std::num::NonZeroI64) -> Decimal {
+    Decimal::new(num, 0) / Decimal::new(denom.get(), 0)
 }
 
 /// Keeps the accounts whose name contains `needle`, ignoring case (Unicode-aware).
@@ -344,11 +344,11 @@ mod tests {
             let splits = SplitQ::account(&q, &account.guid).await.unwrap();
             let sums = SplitQ::quantity_sums(&q, &account.guid).await.unwrap();
 
-            let by_split: crate::Num = splits
+            let by_split: crate::Decimal = splits
                 .iter()
                 .map(|s| fraction(s.quantity_num, s.quantity_denom))
                 .sum();
-            let by_sum: crate::Num = sums.iter().map(|s| fraction(s.num, s.denom)).sum();
+            let by_sum: crate::Decimal = sums.iter().map(|s| fraction(s.num, s.denom)).sum();
             assert_num(by_sum, &by_split.to_string());
             assert_eq!(sums.is_empty(), splits.is_empty(), "{}", account.name);
         }

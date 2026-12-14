@@ -93,7 +93,7 @@ where
     /// [`Error::AccountWithoutCommodity`]; use [`Self::balance_in`] to pick the
     /// currency.
     #[instrument(skip(self, book), fields(account_guid = %self.guid, account_name = %self.name))]
-    pub async fn balance(&self, book: &Book<Q>) -> Result<crate::Num, Error> {
+    pub async fn balance(&self, book: &Book<Q>) -> Result<crate::Decimal, Error> {
         if self.commodity_guid.is_empty() {
             return Err(Error::AccountWithoutCommodity {
                 guid: self.guid.clone(),
@@ -111,7 +111,7 @@ where
         &self,
         target: &Commodity<Q>,
         book: &Book<Q>,
-    ) -> Result<crate::Num, Error> {
+    ) -> Result<crate::Decimal, Error> {
         let query = &*self.query;
         let mut children: HashMap<String, Vec<AccountRow>> = HashMap::new();
         for account in AccountQ::all(query).await? {
@@ -153,8 +153,8 @@ struct Tree<'a, Q: Query> {
 impl<Q: Query> Tree<'_, Q> {
     /// Balance of the subtree at `guid`, whose commodity is `own`, in `target`
     /// (both commodity guids).
-    async fn balance(&self, guid: &str, own: &str, target: &str) -> Result<crate::Num, Error> {
-        let mut net: crate::Num = SplitQ::quantity_sums(self.query, guid)
+    async fn balance(&self, guid: &str, own: &str, target: &str) -> Result<crate::Decimal, Error> {
+        let mut net: crate::Decimal = SplitQ::quantity_sums(self.query, guid)
             .await?
             .into_iter()
             .map(|s| fraction(s.num, s.denom))
@@ -277,7 +277,7 @@ mod tests {
         }
         let diff = root.balance_in(&eur, &book).await.unwrap() - sum.unwrap();
         // Converting through different rates leaves rounding noise.
-        let tolerance = crate::Num::new(1, 6);
+        let tolerance = crate::Decimal::new(1, 6);
         assert!(
             diff.abs() < tolerance,
             "root differs from its children by {diff}"

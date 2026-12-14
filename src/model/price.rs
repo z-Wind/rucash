@@ -21,7 +21,7 @@ where
     pub datetime: NaiveDateTime,
     pub source: String,
     pub r#type: String,
-    pub value: crate::Num,
+    pub value: crate::Decimal,
 }
 
 impl<Q> Price<Q>

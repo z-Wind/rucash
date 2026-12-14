@@ -76,8 +76,8 @@ where
     pub action: String,
     pub reconcile_state: ReconcileState,
     pub reconcile_datetime: Option<NaiveDateTime>,
-    pub value: crate::Num,
-    pub quantity: crate::Num,
+    pub value: crate::Decimal,
+    pub quantity: crate::Decimal,
     pub lot_guid: String,
 }
 

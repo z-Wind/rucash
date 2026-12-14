@@ -82,7 +82,7 @@ where
         from_mnemonic = %self.mnemonic,
         to_mnemonic = %currency.mnemonic
     ))]
-    pub async fn sell(&self, currency: &Self, book: &Book<Q>) -> Option<crate::Num> {
+    pub async fn sell(&self, currency: &Self, book: &Book<Q>) -> Option<crate::Decimal> {
         book.exchange(self, currency).await
     }
 
@@ -91,7 +91,7 @@ where
         buying_mnemonic = %commodity.mnemonic,
         with_mnemonic = %self.mnemonic
     ))]
-    pub async fn buy(&self, commodity: &Self, book: &Book<Q>) -> Option<crate::Num> {
+    pub async fn buy(&self, commodity: &Self, book: &Book<Q>) -> Option<crate::Decimal> {
         commodity.sell(self, book).await
     }
 }
