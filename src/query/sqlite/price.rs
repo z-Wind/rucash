@@ -91,11 +91,15 @@ impl PriceQ for SQLiteQuery {
 
 #[cfg(test)]
 mod tests {
+    use rusqlite::Connection;
+    #[cfg(feature = "schema")]
+    use rusqlite::OpenFlags;
+
     use super::*;
 
     #[test]
     fn test_try_from_row_zero_denom() {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
         let parse = |denom: i64| {
             conn.query_row(
                 "SELECT 'g', 'c', 'cur', '2024-01-01 00:00:00', NULL, NULL, 3, ?1",
@@ -115,9 +119,7 @@ mod tests {
             "{}/tests/db/sqlite/complex_sample.gnucash",
             env!("CARGO_MANIFEST_DIR")
         );
-        let conn =
-            rusqlite::Connection::open_with_flags(uri, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .unwrap();
+        let conn = Connection::open_with_flags(uri, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let stmt = conn.prepare(SEL).unwrap();
 
         assert!(stmt.column_names().eq([

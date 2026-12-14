@@ -4,8 +4,9 @@ pub(crate) mod price;
 pub(crate) mod split;
 pub(crate) mod transaction;
 
-use r2d2::ManageConnection;
+use r2d2::{ManageConnection, Pool};
 use rusqlite::{Connection, OpenFlags, Row};
+use std::time::Duration;
 use tokio::task::spawn_blocking;
 use tracing::instrument;
 
@@ -32,9 +33,9 @@ impl SQLiteQuery {
 
         let manager = SqliteManager::new(uri);
 
-        let pool = r2d2::Pool::builder()
+        let pool = Pool::builder()
             .max_size(5)
-            .connection_timeout(std::time::Duration::from_secs(5))
+            .connection_timeout(Duration::from_secs(5))
             .build(manager)?;
 
         tracing::info!("sqlite connection pool established");
@@ -129,6 +130,7 @@ impl ManageConnection for SqliteManager {
 
 #[cfg(test)]
 mod tests {
+    use std::env;
     use test_log::test;
 
     use super::*;
@@ -140,7 +142,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
 
-        tracing::debug!("work_dir: {:?}", std::env::current_dir());
+        tracing::debug!("work_dir: {:?}", env::current_dir());
         SQLiteQuery::new(uri).unwrap();
     }
 

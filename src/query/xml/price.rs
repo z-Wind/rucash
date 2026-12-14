@@ -129,7 +129,7 @@ mod tests {
                 {value}
             </price>"#
         );
-        let doc = roxmltree::Document::parse(&data).unwrap();
+        let doc = Document::parse(&data).unwrap();
         PriceRow::try_from(doc.root_element())
     }
 

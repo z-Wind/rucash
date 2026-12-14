@@ -101,6 +101,7 @@ pub trait TransactionQ {
 mod tests {
     use rust_decimal::Decimal;
 
+    use crate::model::ReconcileState;
     use crate::test_support::{
         ASSET, CASH, CURRENT, Fixture, PRICE, ROOT, SPLIT, TRANSACTION, assert_num, backend_tests,
         datetime,
@@ -298,10 +299,7 @@ mod tests {
         assert_eq!(s.account_guid, CASH);
         assert_eq!(s.memo, "");
         assert_eq!(s.action, "");
-        assert_eq!(
-            s.reconcile_state,
-            crate::model::ReconcileState::NotReconciled
-        );
+        assert_eq!(s.reconcile_state, ReconcileState::NotReconciled);
         assert_eq!(s.lot_guid, "");
         assert_num(s.value(), "150");
         assert_num(s.quantity(), "150");
@@ -331,7 +329,7 @@ mod tests {
         expected.sort();
         latest.sort();
 
-        assert_ne!(latest, [] as [std::string::String; 0]);
+        assert_ne!(latest, [] as [String; 0]);
         assert_eq!(latest, expected);
     }
 

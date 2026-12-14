@@ -3,6 +3,14 @@
 //! A test is written once as a generic `async fn check<Q: Query>(query: Q, f: &Fixture)`
 //! and [`backend_tests!`] runs it against every enabled backend.
 
+#[cfg(feature = "mysql")]
+use crate::MySQLQuery;
+#[cfg(feature = "postgresql")]
+use crate::PostgreSQLQuery;
+#[cfg(feature = "sqlite")]
+use crate::SQLiteQuery;
+#[cfg(feature = "xml")]
+use crate::XMLQuery;
 use chrono::NaiveDateTime;
 
 /// Values in `complex_sample.gnucash` that differ between backends.
@@ -96,24 +104,24 @@ pub(crate) fn xml_path() -> String {
 
 #[cfg(feature = "sqlite")]
 #[allow(clippy::unused_async)]
-pub(crate) async fn sqlite() -> crate::SQLiteQuery {
-    crate::SQLiteQuery::new(&sqlite_uri()).unwrap()
+pub(crate) async fn sqlite() -> SQLiteQuery {
+    SQLiteQuery::new(&sqlite_uri()).unwrap()
 }
 
 #[cfg(feature = "mysql")]
-pub(crate) async fn mysql() -> crate::MySQLQuery {
-    crate::MySQLQuery::new(MYSQL_URI).await.unwrap()
+pub(crate) async fn mysql() -> MySQLQuery {
+    MySQLQuery::new(MYSQL_URI).await.unwrap()
 }
 
 #[cfg(feature = "postgresql")]
-pub(crate) async fn postgresql() -> crate::PostgreSQLQuery {
-    crate::PostgreSQLQuery::new(POSTGRESQL_URI).await.unwrap()
+pub(crate) async fn postgresql() -> PostgreSQLQuery {
+    PostgreSQLQuery::new(POSTGRESQL_URI).await.unwrap()
 }
 
 #[cfg(feature = "xml")]
 #[allow(clippy::unused_async)]
-pub(crate) async fn xml() -> crate::XMLQuery {
-    crate::XMLQuery::new(&xml_path()).unwrap()
+pub(crate) async fn xml() -> XMLQuery {
+    XMLQuery::new(&xml_path()).unwrap()
 }
 
 /// Generates, for each enabled backend, a module `sqlite`/`mysql`/

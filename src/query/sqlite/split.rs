@@ -2,6 +2,7 @@
 // ref: https://wiki.gnucash.org/wiki/SQL
 
 use rusqlite::Row;
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use tracing::instrument;
 
 use super::{SQLiteQuery, text};
@@ -10,12 +11,12 @@ use crate::model::ReconcileState;
 use crate::query::SplitQ;
 use crate::query::row::{QuantitySumRow, SplitRow};
 
-impl rusqlite::types::FromSql for ReconcileState {
-    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+impl FromSql for ReconcileState {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         value
             .as_str()?
             .parse()
-            .map_err(|e| rusqlite::types::FromSqlError::Other(Box::new(e)))
+            .map_err(|e| FromSqlError::Other(Box::new(e)))
     }
 }
 
@@ -107,11 +108,15 @@ impl SplitQ for SQLiteQuery {
 
 #[cfg(test)]
 mod tests {
+    use rusqlite::Connection;
+    #[cfg(feature = "schema")]
+    use rusqlite::OpenFlags;
+
     use super::*;
 
     #[test]
     fn test_try_from_row_reconcile_state() {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
         let parse = |state: &str| {
             conn.query_row(
                 "SELECT 'g', 't', 'a', '', '', ?1, NULL, 1, 1, 1, 1, NULL",
@@ -135,9 +140,7 @@ mod tests {
             "{}/tests/db/sqlite/complex_sample.gnucash",
             env!("CARGO_MANIFEST_DIR")
         );
-        let conn =
-            rusqlite::Connection::open_with_flags(uri, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .unwrap();
+        let conn = Connection::open_with_flags(uri, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let stmt = conn.prepare(SEL).unwrap();
 
         assert!(stmt.column_names().eq([

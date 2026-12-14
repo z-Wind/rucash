@@ -225,11 +225,12 @@ impl Exchange {
 #[cfg(test)]
 mod tests {
     use crate::Book;
+    use crate::test_support::{Fixture, backend_tests};
 
     use super::*;
 
     mod graph {
-        use chrono::NaiveDate;
+        use chrono::{Days, NaiveDate};
 
         use super::*;
 
@@ -242,7 +243,7 @@ mod tests {
                 .unwrap()
                 .and_hms_opt(0, 0, 0)
                 .unwrap()
-                + chrono::Days::new(u64::from(d))
+                + Days::new(u64::from(d))
         }
 
         /// `(commodity, currency, value, day)`; GUIDs are assigned in order.
@@ -392,7 +393,7 @@ mod tests {
         ]
     }
 
-    async fn complex_sample<Q: Query>(query: Q, _: &crate::test_support::Fixture) {
+    async fn complex_sample<Q: Query>(query: Q, _: &Fixture) {
         let book = Book::new(query.clone()).await.unwrap();
         let exchange = Exchange::new(&query).await.unwrap();
         let commodities = book.commodities().await.unwrap();
@@ -411,5 +412,5 @@ mod tests {
         }
     }
 
-    crate::test_support::backend_tests!(complex_sample);
+    backend_tests!(complex_sample);
 }

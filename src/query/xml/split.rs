@@ -40,14 +40,10 @@ impl SplitRow {
                         .to_string();
                 }
                 "memo" => {
-                    split.memo = child
-                        .text()
-                        .map_or_default(std::string::ToString::to_string);
+                    split.memo = child.text().map_or_default(ToString::to_string);
                 }
                 "action" => {
-                    split.action = child
-                        .text()
-                        .map_or_default(std::string::ToString::to_string);
+                    split.action = child.text().map_or_default(ToString::to_string);
                 }
                 "reconciled-state" => {
                     split.reconcile_state = child

@@ -1,5 +1,7 @@
 use criterion::{Criterion, criterion_group, criterion_main};
+use rucash::{Book, SQLiteQuery, XMLQuery};
 use std::hint::black_box;
+use tokio::runtime::Runtime;
 
 fn uri_sqlite() -> String {
     format!(
@@ -16,10 +18,10 @@ fn uri_xml() -> String {
 }
 
 fn benchmark_sql_query(c: &mut Criterion) {
-    let rt = tokio::runtime::Runtime::new().unwrap();
+    let rt = Runtime::new().unwrap();
     let book = rt.block_on(async {
-        let query = rucash::SQLiteQuery::new(&uri_sqlite()).unwrap();
-        rucash::Book::new(query).await.unwrap()
+        let query = SQLiteQuery::new(&uri_sqlite()).unwrap();
+        Book::new(query).await.unwrap()
     });
 
     c.bench_function("sql query", |b| {
@@ -31,10 +33,10 @@ fn benchmark_sql_query(c: &mut Criterion) {
 }
 
 fn benchmark_vec_filter(c: &mut Criterion) {
-    let rt = tokio::runtime::Runtime::new().unwrap();
+    let rt = Runtime::new().unwrap();
     let book = rt.block_on(async {
-        let query = rucash::SQLiteQuery::new(&uri_sqlite()).unwrap();
-        rucash::Book::new(query).await.unwrap()
+        let query = SQLiteQuery::new(&uri_sqlite()).unwrap();
+        Book::new(query).await.unwrap()
     });
 
     c.bench_function("vec filter", |b| {
@@ -49,10 +51,10 @@ fn benchmark_vec_filter(c: &mut Criterion) {
 }
 
 fn benchmark_xml_book(c: &mut Criterion) {
-    let rt = tokio::runtime::Runtime::new().unwrap();
+    let rt = Runtime::new().unwrap();
     let book = rt.block_on(async {
-        let query = rucash::XMLQuery::new(&uri_xml()).unwrap();
-        rucash::Book::new(query).await.unwrap()
+        let query = XMLQuery::new(&uri_xml()).unwrap();
+        Book::new(query).await.unwrap()
     });
 
     c.bench_function("XMLBook", |b| {
@@ -61,10 +63,10 @@ fn benchmark_xml_book(c: &mut Criterion) {
 }
 
 fn benchmark_sqlite_book(c: &mut Criterion) {
-    let rt = tokio::runtime::Runtime::new().unwrap();
+    let rt = Runtime::new().unwrap();
     let book = rt.block_on(async {
-        let query = rucash::SQLiteQuery::new(&uri_sqlite()).unwrap();
-        rucash::Book::new(query).await.unwrap()
+        let query = SQLiteQuery::new(&uri_sqlite()).unwrap();
+        Book::new(query).await.unwrap()
     });
 
     c.bench_function("SqliteBook", |b| {

@@ -4,7 +4,9 @@ pub(crate) mod price;
 pub(crate) mod split;
 pub(crate) mod transaction;
 
-use sqlx::Executor;
+use sqlx::postgres::{PgPoolOptions, PgRow};
+use sqlx::{Executor, FromRow};
+use std::time::Duration;
 use tracing::instrument;
 
 use super::Query;
@@ -61,12 +63,12 @@ impl PostgreSQLQuery {
     #[instrument]
     pub async fn new(uri: &str) -> Result<Self, Error> {
         tracing::debug!("connecting to postgresql database");
-        let pool = sqlx::postgres::PgPoolOptions::new()
+        let pool = PgPoolOptions::new()
             .max_connections(MAX_CONNECTIONS)
             .min_connections(MIN_CONNECTIONS)
-            .acquire_timeout(std::time::Duration::from_secs(ACQUIRE_TIMEOUT_SECS))
-            .idle_timeout(std::time::Duration::from_secs(IDLE_TIMEOUT_SECS))
-            .max_lifetime(std::time::Duration::from_secs(MAX_LIFETIME_SECS))
+            .acquire_timeout(Duration::from_secs(ACQUIRE_TIMEOUT_SECS))
+            .idle_timeout(Duration::from_secs(IDLE_TIMEOUT_SECS))
+            .max_lifetime(Duration::from_secs(MAX_LIFETIME_SECS))
             .after_connect(|conn, _meta| {
                 Box::pin(async move {
                     conn.execute("SET default_transaction_read_only = ON;")
@@ -89,7 +91,7 @@ impl PostgreSQLQuery {
     /// Runs `sql`, binding `binds` in order, and maps every row.
     async fn fetch_all<T>(&self, sql: String, binds: &[&str]) -> Result<Vec<T>, Error>
     where
-        T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+        T: for<'r> FromRow<'r, PgRow> + Send + Unpin,
     {
         let mut query = sqlx::query_as(sqlx::AssertSqlSafe(sql));
         for bind in binds {
@@ -105,7 +107,7 @@ impl PostgreSQLQuery {
     /// Like [`Self::fetch_all`] for a query that matches at most one row.
     async fn fetch_optional<T>(&self, sql: String, binds: &[&str]) -> Result<Option<T>, Error>
     where
-        T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+        T: for<'r> FromRow<'r, PgRow> + Send + Unpin,
     {
         let mut query = sqlx::query_as(sqlx::AssertSqlSafe(sql));
         for bind in binds {
@@ -121,6 +123,7 @@ impl PostgreSQLQuery {
 
 #[cfg(test)]
 mod tests {
+    use std::env;
     use test_log::test;
 
     use super::*;
@@ -129,7 +132,7 @@ mod tests {
     async fn test_new() {
         let uri: &str = "postgresql://user:secret@localhost:5432/complex_sample.gnucash";
 
-        tracing::debug!("work_dir: {:?}", std::env::current_dir());
+        tracing::debug!("work_dir: {:?}", env::current_dir());
         PostgreSQLQuery::new(uri).await.unwrap();
     }
 

@@ -4,10 +4,12 @@ pub(crate) mod price;
 pub(crate) mod split;
 pub(crate) mod transaction;
 
+use chrono::{DateTime, NaiveDateTime};
 use flate2::read::GzDecoder;
-use roxmltree::Document;
+use roxmltree::{Document, Node};
 use std::collections::HashMap;
-use std::io::Read;
+use std::fs;
+use std::io::{self, Read};
 use std::num::NonZeroI64;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -160,12 +162,12 @@ impl XMLQuery {
     fn gnucash_data(file_path: &Path) -> Result<String, Error> {
         const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
 
-        let raw = std::fs::read(file_path)
-            .inspect_err(|e| tracing::error!("failed to read file: {e}"))?;
+        let raw =
+            fs::read(file_path).inspect_err(|e| tracing::error!("failed to read file: {e}"))?;
         if !raw.starts_with(&GZIP_MAGIC) {
             return String::from_utf8(raw).map_err(|e| {
                 tracing::error!("file is neither gzip nor UTF-8 text: {e}");
-                Error::IO(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+                Error::IO(io::Error::new(io::ErrorKind::InvalidData, e))
             });
         }
 
@@ -177,7 +179,7 @@ impl XMLQuery {
     }
 
     fn parse_accounts_map(
-        book: roxmltree::Node,
+        book: Node,
     ) -> Result<(AccountMap, AccountsMap, AccountsMap, AccountsMap), Error> {
         let mut accounts_map = HashMap::new();
         let mut commodity_accounts_map: HashMap<String, Vec<Arc<AccountRow>>> = HashMap::new();
@@ -212,7 +214,7 @@ impl XMLQuery {
         ))
     }
 
-    fn parse_commodity_map(book: roxmltree::Node) -> Result<(CommodityMap, CommoditiesMap), Error> {
+    fn parse_commodity_map(book: Node) -> Result<(CommodityMap, CommoditiesMap), Error> {
         let mut commodity_map = HashMap::new();
         let mut namespace_commodities: HashMap<String, Vec<Arc<CommodityRow>>> = HashMap::new();
 
@@ -244,7 +246,7 @@ impl XMLQuery {
         Ok((Arc::new(commodity_map), Arc::new(namespace_commodities)))
     }
 
-    fn parse_price_map(book: roxmltree::Node) -> Result<(PriceMap, PricesMap, PricesMap), Error> {
+    fn parse_price_map(book: Node) -> Result<(PriceMap, PricesMap, PricesMap), Error> {
         let mut price_map = HashMap::new();
         let mut commodity_prices: HashMap<String, Vec<Arc<PriceRow>>> = HashMap::new();
         let mut currency_prices: HashMap<String, Vec<Arc<PriceRow>>> = HashMap::new();
@@ -269,7 +271,7 @@ impl XMLQuery {
     }
 
     /// Reads every transaction and its splits in one walk over the DOM.
-    fn parse_transactions(book: roxmltree::Node) -> Result<Ledger, Error> {
+    fn parse_transactions(book: Node) -> Result<Ledger, Error> {
         let mut t = Ledger::default();
 
         for node in book.children().filter(|n| n.has_tag_name("transaction")) {
@@ -384,11 +386,7 @@ pub(super) fn commodity_unique_name(namespace: &str, mnemonic: &str) -> String {
 
 /// Reads a commodity reference (`<cmdty:space>` + `<cmdty:id>`) such as an
 /// account's `<act:commodity>`, returning its [`commodity_unique_name`].
-pub(super) fn commodity_ref(
-    node: roxmltree::Node,
-    model: &str,
-    field: &str,
-) -> Result<String, Error> {
+pub(super) fn commodity_ref(node: Node, model: &str, field: &str) -> Result<String, Error> {
     let part = |tag: &str| {
         node.children()
             .find(|n| n.has_tag_name(tag))
@@ -405,8 +403,8 @@ pub(super) fn commodity_ref(
 ///
 /// The SQL backends store UTC, so the offset must be applied rather than
 /// dropped (`NaiveDateTime::parse_from_str` silently ignores `%z`).
-pub(super) fn parse_timestamp(text: &str) -> Result<chrono::NaiveDateTime, Error> {
-    Ok(chrono::DateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S %z")?.naive_utc())
+pub(super) fn parse_timestamp(text: &str) -> Result<NaiveDateTime, Error> {
+    Ok(DateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S %z")?.naive_utc())
 }
 
 /// Parse a `GnuCash` `num/denom` fraction such as `"1000/10"`.
@@ -437,6 +435,9 @@ pub(super) fn parse_fraction(
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+    use std::time::Duration;
+    use std::{env, process};
     use test_log::test;
 
     use super::*;
@@ -447,13 +448,13 @@ mod tests {
             "{}/tests/db/xml/complex_sample.gnucash",
             env!("CARGO_MANIFEST_DIR")
         ));
-        let dir = std::env::temp_dir().join(format!("rucash-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = env::temp_dir().join(format!("rucash-{}-{name}", process::id()));
+        fs::create_dir_all(&dir).unwrap();
         let dst = dir.join("book.gnucash");
         if decompress {
-            std::fs::write(&dst, XMLQuery::gnucash_data(&src).unwrap()).unwrap();
+            fs::write(&dst, XMLQuery::gnucash_data(&src).unwrap()).unwrap();
         } else {
-            std::fs::copy(&src, &dst).unwrap();
+            fs::copy(&src, &dst).unwrap();
         }
         dst
     }
@@ -470,7 +471,7 @@ mod tests {
         let count = |q: &XMLQuery| q.cache.read().unwrap().accounts.len();
         assert_eq!(count(&plain), count(&gz));
         assert!(count(&plain) > 0);
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -481,8 +482,8 @@ mod tests {
         let original = mtime(&query);
 
         // e.g. the file was restored from a backup
-        let older = original - std::time::Duration::from_hours(1);
-        std::fs::File::options()
+        let older = original - Duration::from_hours(1);
+        File::options()
             .write(true)
             .open(&path)
             .unwrap()
@@ -491,13 +492,13 @@ mod tests {
         query.update_cache().unwrap();
         assert_eq!(mtime(&query), older);
 
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
     fn test_parse_timestamp_applies_offset() {
-        let utc = chrono::NaiveDateTime::parse_from_str("2014-12-24 02:59:00", "%Y-%m-%d %H:%M:%S")
-            .unwrap();
+        let utc =
+            NaiveDateTime::parse_from_str("2014-12-24 02:59:00", "%Y-%m-%d %H:%M:%S").unwrap();
         assert_eq!(parse_timestamp("2014-12-24 02:59:00 +0000").unwrap(), utc);
         assert_eq!(parse_timestamp("2014-12-24 10:59:00 +0800").unwrap(), utc);
         assert_eq!(parse_timestamp("2014-12-23 21:59:00 -0500").unwrap(), utc);
@@ -535,7 +536,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
 
-        tracing::debug!("work_dir: {:?}", std::env::current_dir());
+        tracing::debug!("work_dir: {:?}", env::current_dir());
         XMLQuery::new(path).unwrap();
     }
 }

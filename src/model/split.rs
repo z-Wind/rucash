@@ -1,5 +1,6 @@
 use chrono::{DateTime, NaiveDateTime};
 use rust_decimal::Decimal;
+use std::str::FromStr;
 use std::sync::Arc;
 use tracing::instrument;
 
@@ -39,7 +40,7 @@ impl ReconcileState {
     }
 }
 
-impl std::str::FromStr for ReconcileState {
+impl FromStr for ReconcileState {
     type Err = Error;
 
     /// Parses a `GnuCash` reconcile code, accepting either case.

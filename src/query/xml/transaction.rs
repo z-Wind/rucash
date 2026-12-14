@@ -29,9 +29,7 @@ impl TryFrom<Node<'_, '_>> for TransactionRow {
                         super::commodity_ref(child, "Transaction", "currency")?;
                 }
                 "num" => {
-                    transaction.num = child
-                        .text()
-                        .map_or_default(std::string::ToString::to_string);
+                    transaction.num = child.text().map_or_default(ToString::to_string);
                 }
                 "date-posted" => {
                     let date = child

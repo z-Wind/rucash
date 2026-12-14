@@ -197,32 +197,48 @@ mod tests {
 
     /// Opening a missing book fails with the backend's own error.
     mod open_missing {
+        #[cfg(any(
+            feature = "sqlite",
+            feature = "mysql",
+            feature = "postgresql",
+            feature = "xml"
+        ))]
+        use crate::Error;
+        #[cfg(feature = "mysql")]
+        use crate::MySQLQuery;
+        #[cfg(feature = "postgresql")]
+        use crate::PostgreSQLQuery;
+        #[cfg(feature = "sqlite")]
+        use crate::SQLiteQuery;
+        #[cfg(feature = "xml")]
+        use crate::XMLQuery;
+
         #[cfg(feature = "sqlite")]
         #[test]
         fn sqlite() {
-            let res = crate::SQLiteQuery::new("tests/sample/no.gnucash");
-            assert!(matches!(res, Err(crate::Error::R2d2(_))), "{res:?}");
+            let res = SQLiteQuery::new("tests/sample/no.gnucash");
+            assert!(matches!(res, Err(Error::R2d2(_))), "{res:?}");
         }
 
         #[cfg(feature = "mysql")]
         #[tokio::test]
         async fn mysql() {
-            let res = crate::MySQLQuery::new("mysql://tests/sample/no.gnucash").await;
-            assert!(matches!(res, Err(crate::Error::Sql(_))));
+            let res = MySQLQuery::new("mysql://tests/sample/no.gnucash").await;
+            assert!(matches!(res, Err(Error::Sql(_))));
         }
 
         #[cfg(feature = "postgresql")]
         #[tokio::test]
         async fn postgresql() {
-            let res = crate::PostgreSQLQuery::new("postgresql://tests/sample/no.gnucash").await;
-            assert!(matches!(res, Err(crate::Error::Sql(_))));
+            let res = PostgreSQLQuery::new("postgresql://tests/sample/no.gnucash").await;
+            assert!(matches!(res, Err(Error::Sql(_))));
         }
 
         #[cfg(feature = "xml")]
         #[test]
         fn xml() {
-            let res = crate::XMLQuery::new("tests/sample/no.gnucash");
-            assert!(matches!(res, Err(crate::Error::IO(_))));
+            let res = XMLQuery::new("tests/sample/no.gnucash");
+            assert!(matches!(res, Err(Error::IO(_))));
         }
     }
 }

@@ -1,4 +1,5 @@
 use chrono::NaiveDateTime;
+use rucash::model::ReconcileState;
 use rucash::{Book, XMLQuery};
 use rust_decimal::Decimal;
 
@@ -262,10 +263,7 @@ mod split {
         assert_eq!(split.account_guid, "93fc043c3062aaa1297b30e543d2cd0d");
         assert_eq!(split.memo, "");
         assert_eq!(split.action, "");
-        assert_eq!(
-            split.reconcile_state,
-            rucash::model::ReconcileState::NotReconciled
-        );
+        assert_eq!(split.reconcile_state, ReconcileState::NotReconciled);
         assert_eq!(split.reconcile_datetime, None);
 
         assert_eq!(split.value, Decimal::new(150, 0));

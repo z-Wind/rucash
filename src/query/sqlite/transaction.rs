@@ -58,6 +58,8 @@ impl TransactionQ for SQLiteQuery {
 mod tests {
     #[cfg(feature = "schema")]
     use super::*;
+    #[cfg(feature = "schema")]
+    use rusqlite::{Connection, OpenFlags};
 
     #[cfg(feature = "schema")]
     #[test]
@@ -66,9 +68,7 @@ mod tests {
             "{}/tests/db/sqlite/complex_sample.gnucash",
             env!("CARGO_MANIFEST_DIR")
         );
-        let conn =
-            rusqlite::Connection::open_with_flags(uri, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .unwrap();
+        let conn = Connection::open_with_flags(uri, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let stmt = conn.prepare(SEL).unwrap();
 
         assert!(stmt.column_names().eq([
