@@ -144,7 +144,7 @@ mod tests {
             sums_of(&[(100, 100), (-30, 100), (5, 1)]).unwrap(),
             [(5, 1), (70, 100)]
         );
-        assert!(sums_of(&[]).unwrap().is_empty());
+        assert_eq!(sums_of(&[]).unwrap(), [] as [(i64, i64); 0]);
     }
 
     #[test]

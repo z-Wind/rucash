@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn test_sum_quantities_of_nothing_is_empty() {
-        assert!(sums(&[]).unwrap().is_empty());
+        assert_eq!(sums(&[]).unwrap(), [] as [(i64, i64); 0]);
     }
 
     #[test]

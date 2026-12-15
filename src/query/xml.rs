@@ -441,7 +441,7 @@ mod tests {
     use std::{env, process};
     use test_log::test;
 
-    use crate::query::PriceQ;
+    use crate::query::{PriceQ, row};
 
     use super::*;
 
@@ -530,7 +530,10 @@ mod tests {
             .collect();
         guids.sort_unstable();
         assert_eq!(guids, ["new", "rev", "tie1", "tie2"]);
-        assert!(latest_prices(&HashMap::new()).is_empty());
+        assert_eq!(
+            latest_prices(&HashMap::new()),
+            [] as [std::sync::Arc<row::PriceRow>; 0]
+        );
     }
 
     /// Rewrites the book's file and moves its mtime forward, as a save from
