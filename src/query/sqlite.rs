@@ -4,8 +4,10 @@ pub(crate) mod price;
 pub(crate) mod split;
 pub(crate) mod transaction;
 
-use r2d2::ManageConnection;
-use rusqlite::{Connection, OpenFlags};
+use r2d2::{ManageConnection, Pool};
+use rusqlite::{Connection, OpenFlags, Row};
+use std::time::Duration;
+use tokio::task::spawn_blocking;
 use tracing::instrument;
 
 use super::Query;
@@ -31,9 +33,9 @@ impl SQLiteQuery {
 
         let manager = SqliteManager::new(uri);
 
-        let pool = r2d2::Pool::builder()
+        let pool = Pool::builder()
             .max_size(5)
-            .connection_timeout(std::time::Duration::from_secs(5))
+            .connection_timeout(Duration::from_secs(5))
             .build(manager)?;
 
         tracing::info!("sqlite connection pool established");
@@ -42,6 +44,46 @@ impl SQLiteQuery {
 }
 
 impl Query for SQLiteQuery {}
+
+/// A nullable text column; `NULL` reads as an empty string.
+fn text(row: &Row<'_>, index: usize) -> rusqlite::Result<String> {
+    Ok(row.get::<_, Option<String>>(index)?.unwrap_or_default())
+}
+
+/// A nullable flag column; `NULL` reads as `false`.
+fn flag(row: &Row<'_>, index: usize) -> rusqlite::Result<bool> {
+    Ok(row.get::<_, Option<bool>>(index)?.unwrap_or(false))
+}
+
+impl SQLiteQuery {
+    /// Runs `sql` on a pooled connection (off the async runtime), binding
+    /// `binds` to `?1`, `?2`, ..., and maps every row.
+    async fn fetch_all<T>(&self, sql: String, binds: &[&str]) -> Result<Vec<T>, Error>
+    where
+        T: for<'r> TryFrom<&'r Row<'r>, Error = rusqlite::Error> + Send + 'static,
+    {
+        let pool = self.pool.clone();
+        let binds: Vec<String> = binds.iter().map(|b| (*b).to_string()).collect();
+        spawn_blocking(move || {
+            let conn = pool.get()?;
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let rows =
+                stmt.query_map(rusqlite::params_from_iter(&binds), |row| T::try_from(row))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+        .map_err(|e| Error::Internal(format!("spawn_blocking join error: {e}")))?
+        .inspect_err(|e: &Error| tracing::error!("sqlite query failed: {e}"))
+    }
+
+    /// Like [`Self::fetch_all`], for a query that matches at most one row.
+    async fn fetch_optional<T>(&self, sql: String, binds: &[&str]) -> Result<Option<T>, Error>
+    where
+        T: for<'r> TryFrom<&'r Row<'r>, Error = rusqlite::Error> + Send + 'static,
+    {
+        Ok(self.fetch_all(sql, binds).await?.into_iter().next())
+    }
+}
 
 #[derive(Debug)]
 struct SqliteManager {
@@ -88,6 +130,7 @@ impl ManageConnection for SqliteManager {
 
 #[cfg(test)]
 mod tests {
+    use std::env;
     use test_log::test;
 
     use super::*;
@@ -99,7 +142,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
 
-        tracing::debug!("work_dir: {:?}", std::env::current_dir());
+        tracing::debug!("work_dir: {:?}", env::current_dir());
         SQLiteQuery::new(uri).unwrap();
     }
 

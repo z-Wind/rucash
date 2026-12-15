@@ -49,7 +49,7 @@ async fn main() {
 ```toml
 # Cargo.toml
 [dependencies]
-rucash = { version = "0.7", features = [ "sqlite", "decimal" ] }
+rucash = { version = "0.7", features = [ "sqlite" ] }
 ```
 
 #### Cargo Feature Flags
@@ -57,4 +57,3 @@ rucash = { version = "0.7", features = [ "sqlite", "decimal" ] }
 -   `postgresql`: Add support for the Postgres database server.
 -   `mysql`: Add support for the MySQL database server.
 -   `xml`: Add support for xml.
--   `decimal`: Add support for Decimal.

@@ -1,73 +1,24 @@
 // ref: https://wiki.gnucash.org/wiki/GnuCash_XML_format
 
-use chrono::{DateTime, NaiveDateTime};
 use roxmltree::Node;
-#[cfg(feature = "decimal")]
-use rust_decimal::Decimal;
+use std::collections::BTreeMap;
+use std::num::NonZeroI64;
 use std::sync::Arc;
 use tracing::instrument;
 
 use super::XMLQuery;
 use crate::error::Error;
-use crate::query::{SplitQ, SplitT};
+use crate::query::SplitQ;
+use crate::query::row::{QuantitySumRow, SplitRow};
 
-#[derive(Default, Clone, Debug, Eq, PartialEq, PartialOrd, Hash)]
-pub struct Split {
-    pub guid: String,
-    pub tx_guid: String,
-    pub account_guid: String,
-    pub memo: String,
-    pub action: String,
-    pub reconcile_state: bool,
-    pub reconcile_date: Option<NaiveDateTime>,
-    pub value_num: i64,
-    pub value_denom: i64,
-    pub quantity_num: i64,
-    pub quantity_denom: i64,
-    pub lot_guid: Option<String>,
-}
-
-impl XMLQuery {
-    fn split_map(&self) -> Result<super::SplitMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.splits))
-    }
-
-    fn account_splits_map(&self) -> Result<super::SplitsMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.account_splits))
-    }
-
-    fn transaction_splits_map(&self) -> Result<super::SplitsMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.transaction_splits))
-    }
-}
-
-impl Split {
+impl SplitRow {
     pub(super) fn try_from(tx_guid: String, n: Node) -> Result<Self, Error> {
         let mut split = Self {
             tx_guid,
             ..Self::default()
         };
+        let mut has_value = false;
+        let mut has_quantity = false;
 
         for child in n.children() {
             match child.tag_name().name() {
@@ -90,70 +41,47 @@ impl Split {
                         .to_string();
                 }
                 "memo" => {
-                    split.memo = child
-                        .text()
-                        .map_or_default(std::string::ToString::to_string);
+                    split.memo = child.text().map_or_default(ToString::to_string);
                 }
                 "action" => {
-                    split.action = child
-                        .text()
-                        .map_or_default(std::string::ToString::to_string);
+                    split.action = child.text().map_or_default(ToString::to_string);
                 }
                 "reconciled-state" => {
-                    split.reconcile_state = child.text().is_some_and(|x| x != "n");
+                    split.reconcile_state = child
+                        .text()
+                        .ok_or_else(|| Error::XMLMissingField {
+                            model: "Split".to_string(),
+                            field: "reconciled-state".to_string(),
+                        })?
+                        .parse()?;
                 }
                 "reconcile-date" => {
                     split.reconcile_date = child
                         .first_element_child()
                         .and_then(|ts| ts.text())
-                        .map(|x| chrono::NaiveDateTime::parse_from_str(x, "%Y-%m-%d %H:%M:%S %z"))
+                        .map(super::parse_timestamp)
                         .transpose()?;
                 }
                 "value" => {
-                    let mut splits = child.text().map(|s| s.split('/')).ok_or_else(|| {
-                        Error::XMLMissingField {
-                            model: "Split".to_string(),
-                            field: "value".to_string(),
-                        }
-                    })?;
-                    split.value_num = splits
-                        .next()
-                        .ok_or_else(|| Error::XMLMissingField {
-                            model: "Split".to_string(),
-                            field: "value_num".to_string(),
-                        })?
-                        .parse()?;
-                    split.value_denom = splits
-                        .next()
-                        .ok_or_else(|| Error::XMLMissingField {
-                            model: "Split".to_string(),
-                            field: "value_denom".to_string(),
-                        })?
-                        .parse()?;
+                    (split.value_num, split.value_denom) =
+                        super::parse_fraction(child.text(), "Split", "value")?;
+                    has_value = true;
                 }
                 "quantity" => {
-                    let mut splits = child.text().map(|s| s.split('/')).ok_or_else(|| {
-                        Error::XMLMissingField {
-                            model: "Split".to_string(),
-                            field: "quantity".to_string(),
-                        }
-                    })?;
-                    split.quantity_num = splits
-                        .next()
-                        .ok_or_else(|| Error::XMLMissingField {
-                            model: "Split".to_string(),
-                            field: "quantity_num".to_string(),
-                        })?
-                        .parse()?;
-                    split.quantity_denom = splits
-                        .next()
-                        .ok_or_else(|| Error::XMLMissingField {
-                            model: "Split".to_string(),
-                            field: "quantity_denom".to_string(),
-                        })?
-                        .parse()?;
+                    (split.quantity_num, split.quantity_denom) =
+                        super::parse_fraction(child.text(), "Split", "quantity")?;
+                    has_quantity = true;
                 }
                 _ => {}
+            }
+        }
+
+        for (seen, field) in [(has_value, "value"), (has_quantity, "quantity")] {
+            if !seen {
+                return Err(Error::XMLMissingField {
+                    model: "Split".to_string(),
+                    field: field.to_string(),
+                });
             }
         }
 
@@ -161,130 +89,105 @@ impl Split {
     }
 }
 
-impl SplitT for Split {
-    fn guid(&self) -> &str {
-        &self.guid
-    }
-    fn tx_guid(&self) -> &str {
-        &self.tx_guid
-    }
-    fn account_guid(&self) -> &str {
-        &self.account_guid
-    }
-    fn memo(&self) -> &str {
-        &self.memo
-    }
-    fn action(&self) -> &str {
-        &self.action
-    }
-    fn reconcile_state(&self) -> bool {
-        self.reconcile_state
-    }
-    fn reconcile_datetime(&self) -> Option<NaiveDateTime> {
-        let datetime = self.reconcile_date?;
-        if datetime.and_utc() == DateTime::UNIX_EPOCH {
-            return None;
-        }
-        Some(datetime)
-    }
-    fn lot_guid(&self) -> &str {
-        self.lot_guid.as_deref().unwrap_or_default()
+impl SplitQ for XMLQuery {
+    #[instrument(skip(self))]
+    async fn all(&self) -> Result<Vec<SplitRow>, Error> {
+        Ok(super::values(&self.cache()?.splits))
     }
 
-    #[cfg(not(feature = "decimal"))]
-    #[allow(clippy::cast_precision_loss)]
-    fn value(&self) -> f64 {
-        self.value_num as f64 / self.value_denom as f64
+    #[instrument(skip(self))]
+    async fn guid(&self, guid: &str) -> Result<Option<SplitRow>, Error> {
+        Ok(super::get(&self.cache()?.splits, guid))
     }
 
-    #[cfg(feature = "decimal")]
-    fn value(&self) -> Decimal {
-        Decimal::new(self.value_num, 0) / Decimal::new(self.value_denom, 0)
+    #[instrument(skip(self))]
+    async fn account(&self, guid: &str) -> Result<Vec<SplitRow>, Error> {
+        Ok(super::group(&self.cache()?.account_splits, guid))
     }
 
-    #[cfg(not(feature = "decimal"))]
-    #[allow(clippy::cast_precision_loss)]
-    fn quantity(&self) -> f64 {
-        self.quantity_num as f64 / self.quantity_denom as f64
+    #[instrument(skip(self))]
+    async fn transaction(&self, guid: &str) -> Result<Vec<SplitRow>, Error> {
+        Ok(super::group(&self.cache()?.transaction_splits, guid))
     }
 
-    #[cfg(feature = "decimal")]
-    fn quantity(&self) -> Decimal {
-        Decimal::new(self.quantity_num, 0) / Decimal::new(self.quantity_denom, 0)
+    #[instrument(skip(self))]
+    async fn quantity_sums(&self, account_guid: &str) -> Result<Vec<QuantitySumRow>, Error> {
+        let cache = self.cache()?;
+        sum_quantities(cache.account_splits.get(account_guid).into_iter().flatten())
     }
 }
 
-impl SplitQ for XMLQuery {
-    type Item = Split;
-
-    #[instrument(skip(self))]
-    async fn all(&self) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching all splits from xml");
-        let map = self
-            .split_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map.values().map(|x| (**x).clone()).collect())
+/// Exact totals of the splits' quantities, one entry per `quantity_denom`.
+fn sum_quantities<'a>(
+    splits: impl IntoIterator<Item = &'a Arc<SplitRow>>,
+) -> Result<Vec<QuantitySumRow>, Error> {
+    let mut sums: BTreeMap<NonZeroI64, i64> = BTreeMap::new();
+    for split in splits {
+        let sum = sums.entry(split.quantity_denom).or_default();
+        *sum = sum
+            .checked_add(split.quantity_num)
+            .ok_or_else(|| Error::Internal("split quantity sum overflows i64".to_string()))?;
     }
-
-    #[instrument(skip(self))]
-    async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
-        tracing::debug!("fetching split by guid from xml");
-        let map = self
-            .split_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map.get(guid).map(|x| (**x).clone()))
-    }
-
-    #[instrument(skip(self))]
-    async fn account(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching splits by account_guid from xml");
-        let map = self
-            .account_splits_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map
-            .get(guid)
-            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect()))
-    }
-
-    #[instrument(skip(self))]
-    async fn transaction(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching splits by tx_guid from xml");
-        let map = self
-            .transaction_splits_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map
-            .get(guid)
-            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect()))
-    }
+    Ok(sums
+        .into_iter()
+        .map(|(denom, num)| QuantitySumRow { num, denom })
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
-    #[cfg(not(feature = "decimal"))]
-    use float_cmp::assert_approx_eq;
     use pretty_assertions::assert_eq;
     use roxmltree::Document;
     use test_log::test;
-    use tokio::sync::OnceCell;
+
+    use crate::model::ReconcileState;
 
     use super::*;
 
-    static Q: OnceCell<XMLQuery> = OnceCell::const_new();
-    async fn setup() -> &'static XMLQuery {
-        Q.get_or_init(|| async {
-            let path: &str = &format!(
-                "{}/tests/db/xml/complex_sample.gnucash",
-                env!("CARGO_MANIFEST_DIR")
-            );
-
-            tracing::debug!("work_dir: {:?}", std::env::current_dir());
-            XMLQuery::new(path).unwrap()
+    fn split(num: i64, denom: i64) -> Arc<SplitRow> {
+        Arc::new(SplitRow {
+            guid: String::new(),
+            tx_guid: String::new(),
+            account_guid: String::new(),
+            memo: String::new(),
+            action: String::new(),
+            reconcile_state: ReconcileState::default(),
+            reconcile_date: None,
+            value_num: 0,
+            value_denom: NonZeroI64::MIN,
+            quantity_num: num,
+            quantity_denom: NonZeroI64::new(denom).unwrap(),
+            lot_guid: String::new(),
         })
-        .await
+    }
+
+    fn sums(splits: &[Arc<SplitRow>]) -> Result<Vec<(i64, i64)>, Error> {
+        sum_quantities(splits).map(|rows| rows.iter().map(|r| (r.num, r.denom.get())).collect())
+    }
+
+    #[test]
+    fn test_sum_quantities_groups_by_denominator() {
+        let splits = [split(100, 100), split(-30, 100), split(5, 1), split(7, 1)];
+        assert_eq!(sums(&splits).unwrap(), [(12, 1), (70, 100)]);
+    }
+
+    #[test]
+    fn test_sum_quantities_of_nothing_is_empty() {
+        assert_eq!(sums(&[]).unwrap(), [] as [(i64, i64); 0]);
+    }
+
+    #[test]
+    fn test_sum_quantities_keeps_exact_zero_totals() {
+        assert_eq!(sums(&[split(5, 100), split(-5, 100)]).unwrap(), [(0, 100)]);
+    }
+
+    #[test]
+    fn test_sum_quantities_overflow_is_an_error() {
+        let splits = [split(i64::MAX, 100), split(1, 100)];
+        assert!(matches!(sums(&splits), Err(Error::Internal(_))));
+        // different denominators are separate totals and cannot overflow each other
+        let splits = [split(i64::MAX, 100), split(1, 10)];
+        assert_eq!(sums(&splits).unwrap(), [(1, 10), (i64::MAX, 100)]);
     }
 
     #[test]
@@ -336,99 +239,23 @@ mod tests {
         let doc = Document::parse(data).unwrap();
         let n = doc.descendants().find(|n| n.has_tag_name("split")).unwrap();
 
-        let split = Split::try_from(String::from("6c8876003c4a6026e38e3afb67d6f2b1"), n).unwrap();
+        let split =
+            SplitRow::try_from(String::from("6c8876003c4a6026e38e3afb67d6f2b1"), n).unwrap();
 
         assert_eq!(split.guid, "de832fe97e37811a7fff7e28b3a43425");
         assert_eq!(split.tx_guid, "6c8876003c4a6026e38e3afb67d6f2b1");
         assert_eq!(split.account_guid, "93fc043c3062aaa1297b30e543d2cd0d");
         assert_eq!(split.memo, "");
         assert_eq!(split.action, "");
-        assert_eq!(split.reconcile_state, true);
+        assert_eq!(split.reconcile_state, ReconcileState::Reconciled);
         assert_eq!(
             split.reconcile_date,
             Some("2013-01-23T15:59:59".parse().unwrap(),)
         );
         assert_eq!(split.value_num, 15000);
-        assert_eq!(split.value_denom, 100);
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, 150.0, split.value());
-        #[cfg(feature = "decimal")]
-        assert_eq!(Decimal::new(150, 0), split.value());
+        assert_eq!(split.value_denom.get(), 100);
         assert_eq!(split.quantity_num, 15000);
-        assert_eq!(split.quantity_denom, 100);
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, 150.0, split.quantity());
-        #[cfg(feature = "decimal")]
-        assert_eq!(Decimal::new(150, 0), split.quantity());
-        assert_eq!(split.lot_guid, None);
-    }
-
-    #[test(tokio::test)]
-    async fn test_split() {
-        let query = setup().await;
-        let result = query
-            .guid("de832fe97e37811a7fff7e28b3a43425")
-            .await
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(result.guid(), "de832fe97e37811a7fff7e28b3a43425");
-        assert_eq!(result.tx_guid(), "6c8876003c4a6026e38e3afb67d6f2b1");
-        assert_eq!(result.account_guid(), "93fc043c3062aaa1297b30e543d2cd0d");
-        assert_eq!(result.memo(), "");
-        assert_eq!(result.action(), "");
-        assert_eq!(result.reconcile_state(), false);
-        assert_eq!(result.reconcile_datetime(), None);
-        assert_eq!(result.lot_guid(), "");
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, result.value(), 150.0);
-        #[cfg(feature = "decimal")]
-        assert_eq!(result.value(), Decimal::new(150, 0));
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, result.quantity(), 150.0);
-        #[cfg(feature = "decimal")]
-        assert_eq!(result.quantity(), Decimal::new(150, 0));
-    }
-
-    #[test(tokio::test)]
-    async fn test_all() {
-        let query = setup().await;
-        let result = query.all().await.unwrap();
-        assert_eq!(result.len(), 25);
-    }
-
-    #[test(tokio::test)]
-    async fn test_guid() {
-        let query = setup().await;
-        let result = query
-            .guid("de832fe97e37811a7fff7e28b3a43425")
-            .await
-            .unwrap()
-            .unwrap();
-
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, result.value(), 150.0);
-        #[cfg(feature = "decimal")]
-        assert_eq!(result.value(), Decimal::new(150, 0));
-    }
-
-    #[test(tokio::test)]
-    async fn test_account_guid() {
-        let query = setup().await;
-        let result = query
-            .account("93fc043c3062aaa1297b30e543d2cd0d")
-            .await
-            .unwrap();
-        assert_eq!(result.len(), 3);
-    }
-
-    #[test(tokio::test)]
-    async fn test_tx_guid() {
-        let query = setup().await;
-        let result = query
-            .transaction("6c8876003c4a6026e38e3afb67d6f2b1")
-            .await
-            .unwrap();
-        assert_eq!(result.len(), 2);
+        assert_eq!(split.quantity_denom.get(), 100);
+        assert_eq!(split.lot_guid, "");
     }
 }

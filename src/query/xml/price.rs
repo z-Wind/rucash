@@ -1,67 +1,18 @@
 // ref: https://wiki.gnucash.org/wiki/GnuCash_XML_format
 
-use chrono::NaiveDateTime;
 use roxmltree::Node;
-#[cfg(feature = "decimal")]
-use rust_decimal::Decimal;
-use std::sync::Arc;
 use tracing::instrument;
 
 use super::XMLQuery;
 use crate::error::Error;
-use crate::query::{PriceQ, PriceT};
+use crate::query::PriceQ;
+use crate::query::row::PriceRow;
 
-#[derive(Default, Clone, Debug, Eq, PartialEq, PartialOrd, Hash)]
-pub struct Price {
-    pub guid: String,
-    pub commodity_guid: String,
-    pub currency_guid: String,
-    pub date: NaiveDateTime,
-    pub source: Option<String>,
-    pub r#type: Option<String>,
-    pub value_num: i64,
-    pub value_denom: i64,
-}
-
-impl XMLQuery {
-    fn price_map(&self) -> Result<super::PriceMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.prices))
-    }
-
-    fn commodity_prices_map(&self) -> Result<super::PricesMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.commodity_prices))
-    }
-
-    fn currency_prices_map(&self) -> Result<super::PricesMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.currency_prices))
-    }
-}
-
-impl TryFrom<Node<'_, '_>> for Price {
+impl TryFrom<Node<'_, '_>> for PriceRow {
     type Error = Error;
     fn try_from(n: Node) -> Result<Self, Error> {
         let mut price = Self::default();
+        let mut has_value = false;
         for child in n.children() {
             match child.tag_name().name() {
                 "id" => {
@@ -74,201 +25,125 @@ impl TryFrom<Node<'_, '_>> for Price {
                         .to_string();
                 }
                 "commodity" => {
-                    price.commodity_guid = child
-                        .children()
-                        .find(|n| n.has_tag_name("id"))
-                        .and_then(|n| n.text())
-                        .map(std::string::ToString::to_string)
-                        .ok_or_else(|| Error::XMLMissingField {
-                            model: "Price".to_string(),
-                            field: "commodity_guid".to_string(),
-                        })?;
+                    price.commodity_guid = super::commodity_ref(child, "Price", "commodity")?;
                 }
                 "currency" => {
-                    price.currency_guid = child
-                        .children()
-                        .find(|n| n.has_tag_name("id"))
-                        .and_then(|n| n.text())
-                        .map(std::string::ToString::to_string)
-                        .ok_or_else(|| Error::XMLMissingField {
-                            model: "Price".to_string(),
-                            field: "currency_guid".to_string(),
-                        })?;
+                    price.currency_guid = super::commodity_ref(child, "Price", "currency")?;
                 }
                 "time" => {
                     price.date = child
                         .children()
                         .find(|n| n.has_tag_name("date"))
                         .and_then(|n| n.text())
-                        .map(|x| chrono::NaiveDateTime::parse_from_str(x, "%Y-%m-%d %H:%M:%S%z"))
+                        .map(super::parse_timestamp)
                         .ok_or_else(|| Error::XMLMissingField {
                             model: "Price".to_string(),
                             field: "time".to_string(),
                         })??;
                 }
                 "source" => {
-                    price.source = child.text().map(std::string::ToString::to_string);
+                    price.source = child.text().unwrap_or_default().to_string();
                 }
                 "type" => {
-                    price.r#type = child.text().map(std::string::ToString::to_string);
+                    price.r#type = child.text().unwrap_or_default().to_string();
                 }
                 "value" => {
-                    let mut splits = child.text().map(|s| s.split('/')).ok_or_else(|| {
-                        Error::XMLMissingField {
-                            model: "Price".to_string(),
-                            field: "value".to_string(),
-                        }
-                    })?;
-                    price.value_num = splits
-                        .next()
-                        .ok_or_else(|| Error::XMLMissingField {
-                            model: "Price".to_string(),
-                            field: "value_num".to_string(),
-                        })?
-                        .parse()?;
-                    price.value_denom = splits
-                        .next()
-                        .ok_or_else(|| Error::XMLMissingField {
-                            model: "Price".to_string(),
-                            field: "value_denom".to_string(),
-                        })?
-                        .parse()?;
+                    (price.value_num, price.value_denom) =
+                        super::parse_fraction(child.text(), "Price", "value")?;
+                    has_value = true;
                 }
                 _ => {}
             }
+        }
+
+        if !has_value {
+            return Err(Error::XMLMissingField {
+                model: "Price".to_string(),
+                field: "value".to_string(),
+            });
         }
 
         Ok(price)
     }
 }
 
-impl PriceT for Price {
-    fn guid(&self) -> &str {
-        &self.guid
-    }
-    fn commodity_guid(&self) -> &str {
-        &self.commodity_guid
-    }
-    fn currency_guid(&self) -> &str {
-        &self.currency_guid
-    }
-    fn datetime(&self) -> NaiveDateTime {
-        self.date
-    }
-    fn source(&self) -> &str {
-        self.source.as_deref().unwrap_or_default()
-    }
-    fn r#type(&self) -> &str {
-        self.r#type.as_deref().unwrap_or_default()
-    }
-
-    #[cfg(not(feature = "decimal"))]
-    #[allow(clippy::cast_precision_loss)]
-    fn value(&self) -> f64 {
-        self.value_num as f64 / self.value_denom as f64
-    }
-
-    #[cfg(feature = "decimal")]
-    fn value(&self) -> Decimal {
-        Decimal::new(self.value_num, 0) / Decimal::new(self.value_denom, 0)
-    }
-}
-
 impl PriceQ for XMLQuery {
-    type Item = Price;
-
     #[instrument(skip(self))]
-    async fn all(&self) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching all prices from xml");
-        let map = self
-            .price_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map.values().map(|x| (**x).clone()).collect())
+    async fn all(&self) -> Result<Vec<PriceRow>, Error> {
+        Ok(super::values(&self.cache()?.prices))
     }
 
     #[instrument(skip(self))]
-    async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
-        tracing::debug!("fetching price by guid from xml");
-        let map = self
-            .price_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map.get(guid).map(|p| (**p).clone()))
+    async fn guid(&self, guid: &str) -> Result<Option<PriceRow>, Error> {
+        Ok(super::get(&self.cache()?.prices, guid))
     }
 
     #[instrument(skip(self))]
-    async fn commodity(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching prices by commodity_guid from xml");
-        let map = self
-            .commodity_prices_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map
-            .get(guid)
-            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect()))
+    async fn commodity(&self, guid: &str) -> Result<Vec<PriceRow>, Error> {
+        Ok(super::group(&self.cache()?.commodity_prices, guid))
     }
 
     #[instrument(skip(self))]
-    async fn currency(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching prices by currency_guid from xml");
-        let map = self
-            .currency_prices_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map
-            .get(guid)
-            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect()))
+    async fn currency(&self, guid: &str) -> Result<Vec<PriceRow>, Error> {
+        Ok(super::group(&self.cache()?.currency_prices, guid))
     }
 
     #[instrument(skip(self))]
-    async fn commodity_or_currency(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching prices by commodity or currency guid from xml");
-        let map = self
-            .commodity_prices_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
+    async fn commodity_or_currency(&self, guid: &str) -> Result<Vec<PriceRow>, Error> {
+        // One snapshot for both lookups, so they see the same file version.
+        let cache = self.cache()?;
+        let mut prices = super::group(&cache.commodity_prices, guid);
+        // Like SQL's `OR`, a price whose commodity and currency are both `guid`
+        // is returned once.
+        prices.extend(
+            super::group(&cache.currency_prices, guid)
+                .into_iter()
+                .filter(|p| p.commodity_guid != guid),
+        );
+        Ok(prices)
+    }
 
-        let mut prices_commodity: Vec<Price> = map
-            .get(guid)
-            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect());
-
-        let map = self
-            .currency_prices_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        let mut prices_currency: Vec<Price> = map
-            .get(guid)
-            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect());
-
-        prices_commodity.append(&mut prices_currency);
-
-        Ok(prices_commodity)
+    #[instrument(skip(self))]
+    async fn latest(&self) -> Result<Vec<PriceRow>, Error> {
+        Ok(self
+            .cache()?
+            .latest_prices
+            .iter()
+            .map(|p| PriceRow::clone(p))
+            .collect())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    #[cfg(not(feature = "decimal"))]
-    use float_cmp::assert_approx_eq;
     use pretty_assertions::assert_eq;
     use roxmltree::Document;
     use test_log::test;
-    use tokio::sync::OnceCell;
 
     use super::*;
 
-    static Q: OnceCell<XMLQuery> = OnceCell::const_new();
-    async fn setup() -> &'static XMLQuery {
-        Q.get_or_init(|| async {
-            let path: &str = &format!(
-                "{}/tests/db/xml/complex_sample.gnucash",
-                env!("CARGO_MANIFEST_DIR")
-            );
+    fn parse_price_value(value: &str) -> Result<PriceRow, Error> {
+        let data = format!(
+            r#"<price xmlns:price="http://www.gnucash.org/XML/price">
+                <price:id type="guid">0d6684f44fb018e882de76094ed9c433</price:id>
+                {value}
+            </price>"#
+        );
+        let doc = Document::parse(&data).unwrap();
+        PriceRow::try_from(doc.root_element())
+    }
 
-            tracing::debug!("work_dir: {:?}", std::env::current_dir());
-            XMLQuery::new(path).unwrap()
-        })
-        .await
+    #[test]
+    fn test_try_from_element_invalid_value() {
+        assert!(parse_price_value("<price:value>3/2</price:value>").is_ok());
+        assert!(matches!(
+            parse_price_value("<price:value>3/0</price:value>"),
+            Err(Error::ParseInt(_))
+        ));
+        assert!(matches!(
+            parse_price_value(""),
+            Err(Error::XMLMissingField { field, .. }) if field == "value"
+        ));
     }
 
     #[test]
@@ -327,103 +202,18 @@ mod tests {
         let doc = Document::parse(data).unwrap();
         let n = doc.descendants().find(|n| n.has_tag_name("price")).unwrap();
 
-        let price = Price::try_from(n).unwrap();
+        let price = PriceRow::try_from(n).unwrap();
 
         assert_eq!(price.guid, "0d6684f44fb018e882de76094ed9c433");
-        assert_eq!(price.commodity_guid, "ADF");
-        assert_eq!(price.currency_guid, "AED");
+        assert_eq!(price.commodity_guid, "CURRENCY::ADF");
+        assert_eq!(price.currency_guid, "CURRENCY::AED");
         assert_eq!(
             price.date.format("%Y-%m-%d %H:%M:%S").to_string(),
             "2018-02-20 23:00:00"
         );
-        assert_eq!(price.source.as_ref().unwrap(), "user:price-editor");
-        assert_eq!(price.r#type.as_ref().unwrap(), "unknown");
+        assert_eq!(price.source, "user:price-editor");
+        assert_eq!(price.r#type, "unknown");
         assert_eq!(price.value_num, 3);
-        assert_eq!(price.value_denom, 2);
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, 1.5, price.value());
-        #[cfg(feature = "decimal")]
-        assert_eq!(Decimal::new(15, 1), price.value());
-    }
-
-    #[test(tokio::test)]
-    async fn test_price() {
-        let query = setup().await;
-        let result = query
-            .guid("0d6684f44fb018e882de76094ed9c433")
-            .await
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(result.guid(), "0d6684f44fb018e882de76094ed9c433");
-        assert_eq!(result.commodity_guid(), "ADF");
-        assert_eq!(result.currency_guid(), "AED");
-        assert_eq!(
-            result.datetime(),
-            NaiveDateTime::parse_from_str("2018-02-20 23:00:00", "%Y-%m-%d %H:%M:%S").unwrap()
-        );
-        assert_eq!(result.source(), "user:price-editor");
-        assert_eq!(result.r#type(), "unknown");
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, result.value(), 1.5);
-        #[cfg(feature = "decimal")]
-        assert_eq!(result.value(), Decimal::new(15, 1));
-    }
-
-    #[test(tokio::test)]
-    async fn test_all() {
-        let query = setup().await;
-        let result = query.all().await.unwrap();
-        assert_eq!(result.len(), 5);
-    }
-
-    #[test(tokio::test)]
-    async fn test_guid() {
-        let query = setup().await;
-        let result = query
-            .guid("0d6684f44fb018e882de76094ed9c433")
-            .await
-            .unwrap()
-            .unwrap();
-
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, result.value(), 1.5);
-        #[cfg(feature = "decimal")]
-        assert_eq!(result.value(), Decimal::new(15, 1));
-    }
-
-    #[test(tokio::test)]
-    async fn test_commodity_guid() {
-        let query = setup().await;
-        let result = query.commodity("ADF").await.unwrap();
-
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, result[0].value(), 1.5);
-        #[cfg(feature = "decimal")]
-        assert_eq!(result[0].value(), Decimal::new(15, 1));
-    }
-
-    #[test(tokio::test)]
-    async fn test_currency_guid() {
-        let query = setup().await;
-        let result: Vec<_> = query
-            .currency("AED")
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|p| p.commodity_guid == "ADF")
-            .collect();
-
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, result[0].value(), 1.5);
-        #[cfg(feature = "decimal")]
-        assert_eq!(result[0].value(), Decimal::new(15, 1));
-    }
-
-    #[test(tokio::test)]
-    async fn test_commodity_or_currency_guid() {
-        let query = setup().await;
-        let result = query.commodity_or_currency("AED").await.unwrap();
-        assert_eq!(result.len(), 4);
+        assert_eq!(price.value_denom.get(), 2);
     }
 }

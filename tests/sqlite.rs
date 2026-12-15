@@ -1,9 +1,7 @@
 use chrono::NaiveDateTime;
-#[cfg(not(feature = "decimal"))]
-use float_cmp::assert_approx_eq;
-#[cfg(feature = "decimal")]
 use rust_decimal::Decimal;
 
+use rucash::model::ReconcileState;
 use rucash::{Book, SQLiteQuery};
 
 pub fn uri() -> String {
@@ -156,9 +154,6 @@ mod account {
             .find(|x| x.name == "Current")
             .unwrap();
 
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, account.balance(&book).await.unwrap(), 4590.0);
-        #[cfg(feature = "decimal")]
         assert_eq!(account.balance(&book).await.unwrap(), Decimal::new(4590, 0));
     }
     #[test(tokio::test)]
@@ -173,9 +168,6 @@ mod account {
             .find(|x| x.name == "Asset")
             .unwrap();
 
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, account.balance(&book).await.unwrap(), 24695.3);
-        #[cfg(feature = "decimal")]
         assert_eq!(
             account.balance(&book).await.unwrap(),
             Decimal::new(246953, 1)
@@ -271,17 +263,11 @@ mod split {
         assert_eq!(split.account_guid, "93fc043c3062aaa1297b30e543d2cd0d");
         assert_eq!(split.memo, "");
         assert_eq!(split.action, "");
-        assert_eq!(split.reconcile_state, false);
+        assert_eq!(split.reconcile_state, ReconcileState::NotReconciled);
         assert_eq!(split.reconcile_datetime, None);
 
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, split.value, 150.0);
-        #[cfg(feature = "decimal")]
         assert_eq!(split.value, Decimal::new(150, 0));
 
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, split.quantity, 150.0);
-        #[cfg(feature = "decimal")]
         assert_eq!(split.quantity, Decimal::new(150, 0));
 
         assert_eq!(split.lot_guid, "");
@@ -413,9 +399,6 @@ mod price {
         assert_eq!(price.source, "user:price-editor");
         assert_eq!(price.r#type, "unknown");
 
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, price.value, 1.5);
-        #[cfg(feature = "decimal")]
         assert_eq!(price.value, Decimal::new(15, 1));
     }
 
@@ -575,15 +558,9 @@ mod commodity {
             .unwrap();
 
         let rate = commodity.sell(&currency, &book).await.unwrap();
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, rate, 1.5);
-        #[cfg(feature = "decimal")]
         assert_eq!(rate, Decimal::new(15, 1));
 
         let rate = currency.buy(&commodity, &book).await.unwrap();
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, rate, 1.5);
-        #[cfg(feature = "decimal")]
         assert_eq!(rate, Decimal::new(15, 1));
 
         // AED => EUR
@@ -605,15 +582,9 @@ mod commodity {
             .unwrap();
 
         let rate = commodity.sell(&currency, &book).await.unwrap();
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, rate, 9.0 / 10.0);
-        #[cfg(feature = "decimal")]
         assert_eq!(rate, Decimal::new(9, 0) / Decimal::new(10, 0));
 
         let rate = currency.buy(&commodity, &book).await.unwrap();
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, rate, 9.0 / 10.0);
-        #[cfg(feature = "decimal")]
         assert_eq!(rate, Decimal::new(9, 0) / Decimal::new(10, 0));
     }
 
@@ -638,9 +609,6 @@ mod commodity {
             .unwrap();
 
         let rate = commodity.sell(&currency, &book).await.unwrap();
-        #[cfg(not(feature = "decimal"))]
-        assert_approx_eq!(f64, rate, 7.0 / 5.0 * 10.0 / 9.0);
-        #[cfg(feature = "decimal")]
         assert_eq!(
             rate,
             (Decimal::new(7, 0) / Decimal::new(5, 0)) * (Decimal::new(10, 0) / Decimal::new(9, 0)),

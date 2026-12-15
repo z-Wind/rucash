@@ -1,49 +1,14 @@
 // ref: https://wiki.gnucash.org/wiki/GnuCash_XML_format
 
-use chrono::NaiveDateTime;
 use roxmltree::Node;
-use std::sync::Arc;
 use tracing::instrument;
 
 use super::XMLQuery;
 use crate::error::Error;
-use crate::query::{TransactionQ, TransactionT};
+use crate::query::TransactionQ;
+use crate::query::row::TransactionRow;
 
-#[derive(Default, Clone, Debug, Eq, PartialEq, PartialOrd, Hash)]
-pub struct Transaction {
-    pub guid: String,
-    pub currency_guid: String,
-    pub num: String,
-    pub post_date: NaiveDateTime,
-    pub enter_date: NaiveDateTime,
-    pub description: Option<String>,
-}
-
-impl XMLQuery {
-    fn transaction_map(&self) -> Result<super::TransactionMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.transactions))
-    }
-
-    fn currency_transactions_map(&self) -> Result<super::TransactionsMap, Error> {
-        self.update_cache()?;
-
-        let cache = self
-            .cache
-            .read()
-            .map_err(|e| Error::Internal(format!("Cache lock poisoned: {e}")))?;
-
-        Ok(Arc::clone(&cache.currency_transactions))
-    }
-}
-
-impl TryFrom<Node<'_, '_>> for Transaction {
+impl TryFrom<Node<'_, '_>> for TransactionRow {
     type Error = Error;
 
     fn try_from(n: Node) -> Result<Self, Error> {
@@ -60,20 +25,11 @@ impl TryFrom<Node<'_, '_>> for Transaction {
                         .to_string();
                 }
                 "currency" => {
-                    transaction.currency_guid = child
-                        .children()
-                        .find(|n| n.has_tag_name("id"))
-                        .and_then(|n| n.text())
-                        .map(std::string::ToString::to_string)
-                        .ok_or_else(|| Error::XMLMissingField {
-                            model: "Transaction".to_string(),
-                            field: "currency_guid".to_string(),
-                        })?;
+                    transaction.currency_guid =
+                        super::commodity_ref(child, "Transaction", "currency")?;
                 }
                 "num" => {
-                    transaction.num = child
-                        .text()
-                        .map_or_default(std::string::ToString::to_string);
+                    transaction.num = child.text().map_or_default(ToString::to_string);
                 }
                 "date-posted" => {
                     let date = child
@@ -84,8 +40,7 @@ impl TryFrom<Node<'_, '_>> for Transaction {
                             model: "Transaction".to_string(),
                             field: "post_date".to_string(),
                         })?;
-                    transaction.post_date =
-                        chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%d %H:%M:%S%z")?;
+                    transaction.post_date = super::parse_timestamp(date)?;
                 }
                 "date-entered" => {
                     let date = child
@@ -96,11 +51,10 @@ impl TryFrom<Node<'_, '_>> for Transaction {
                             model: "Transaction".to_string(),
                             field: "enter_date".to_string(),
                         })?;
-                    transaction.enter_date =
-                        chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%d %H:%M:%S%z")?;
+                    transaction.enter_date = super::parse_timestamp(date)?;
                 }
                 "description" => {
-                    transaction.description = child.text().map(std::string::ToString::to_string);
+                    transaction.description = child.text().unwrap_or_default().to_string();
                 }
 
                 _ => {}
@@ -111,60 +65,20 @@ impl TryFrom<Node<'_, '_>> for Transaction {
     }
 }
 
-impl TransactionT for Transaction {
-    fn guid(&self) -> &str {
-        &self.guid
-    }
-    fn currency_guid(&self) -> &str {
-        &self.currency_guid
-    }
-    fn num(&self) -> &str {
-        &self.num
-    }
-    fn post_datetime(&self) -> NaiveDateTime {
-        self.post_date
-    }
-    fn enter_datetime(&self) -> NaiveDateTime {
-        self.enter_date
-    }
-    fn description(&self) -> &str {
-        self.description.as_deref().unwrap_or_default()
-    }
-}
-
 impl TransactionQ for XMLQuery {
-    type Item = Transaction;
-
     #[instrument(skip(self))]
-    async fn all(&self) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching all transactions from xml");
-        let map = self
-            .transaction_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map.values().map(|x| (**x).clone()).collect())
+    async fn all(&self) -> Result<Vec<TransactionRow>, Error> {
+        Ok(super::values(&self.cache()?.transactions))
     }
 
     #[instrument(skip(self))]
-    async fn guid(&self, guid: &str) -> Result<Option<Self::Item>, Error> {
-        tracing::debug!("fetching transaction by guid from xml");
-        let map = self
-            .transaction_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map.get(guid).map(|x| (**x).clone()))
+    async fn guid(&self, guid: &str) -> Result<Option<TransactionRow>, Error> {
+        Ok(super::get(&self.cache()?.transactions, guid))
     }
 
     #[instrument(skip(self))]
-    async fn currency(&self, guid: &str) -> Result<Vec<Self::Item>, Error> {
-        tracing::debug!("fetching transactions by currency_guid from xml");
-        let map = self
-            .currency_transactions_map()
-            .inspect_err(|e| tracing::error!("failed to get map: {e}"))?;
-
-        Ok(map
-            .get(guid)
-            .map_or_default(|v| v.iter().map(|x| (**x).clone()).collect()))
+    async fn currency(&self, guid: &str) -> Result<Vec<TransactionRow>, Error> {
+        Ok(super::group(&self.cache()?.currency_transactions, guid))
     }
 }
 
@@ -173,23 +87,8 @@ mod tests {
     use pretty_assertions::assert_eq;
     use roxmltree::Document;
     use test_log::test;
-    use tokio::sync::OnceCell;
 
     use super::*;
-
-    static Q: OnceCell<XMLQuery> = OnceCell::const_new();
-    async fn setup() -> &'static XMLQuery {
-        Q.get_or_init(|| async {
-            let path: &str = &format!(
-                "{}/tests/db/xml/complex_sample.gnucash",
-                env!("CARGO_MANIFEST_DIR")
-            );
-
-            tracing::debug!("work_dir: {:?}", std::env::current_dir());
-            XMLQuery::new(path).unwrap()
-        })
-        .await
-    }
 
     #[test]
     fn test_try_from_element() {
@@ -263,10 +162,10 @@ mod tests {
             .find(|n| n.has_tag_name("transaction"))
             .unwrap();
 
-        let transaction = Transaction::try_from(n).unwrap();
+        let transaction = TransactionRow::try_from(n).unwrap();
 
         assert_eq!(transaction.guid, "6c8876003c4a6026e38e3afb67d6f2b1");
-        assert_eq!(transaction.currency_guid, "EUR");
+        assert_eq!(transaction.currency_guid, "CURRENCY::EUR");
         assert_eq!(transaction.num, "");
         assert_eq!(
             transaction
@@ -282,64 +181,6 @@ mod tests {
                 .to_string(),
             "2014-12-25 10:08:15"
         );
-        assert_eq!(transaction.description.as_ref().unwrap(), "income 1");
-    }
-
-    #[test(tokio::test)]
-    async fn test_transaction() {
-        let query = setup().await;
-        let result = query
-            .guid("6c8876003c4a6026e38e3afb67d6f2b1")
-            .await
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(result.guid(), "6c8876003c4a6026e38e3afb67d6f2b1");
-        assert_eq!(result.currency_guid(), "EUR");
-        assert_eq!(result.num(), "");
-        assert_eq!(
-            result.post_datetime(),
-            NaiveDateTime::parse_from_str("2014-12-24 10:59:00", "%Y-%m-%d %H:%M:%S").unwrap()
-        );
-        assert_eq!(
-            result.enter_datetime(),
-            NaiveDateTime::parse_from_str("2014-12-25 10:08:15", "%Y-%m-%d %H:%M:%S").unwrap()
-        );
-        assert_eq!(result.description(), "income 1");
-    }
-
-    #[test(tokio::test)]
-    async fn test_all() {
-        let query = setup().await;
-        let result = query.all().await.unwrap();
-        assert_eq!(result.len(), 11);
-    }
-
-    #[test(tokio::test)]
-    async fn test_by_guid() {
-        let query = setup().await;
-        let result = query
-            .guid("6c8876003c4a6026e38e3afb67d6f2b1")
-            .await
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(
-            result.post_date,
-            NaiveDateTime::parse_from_str("2014-12-24 10:59:00", "%Y-%m-%d %H:%M:%S").unwrap()
-        );
-
-        assert_eq!(
-            result.enter_date,
-            NaiveDateTime::parse_from_str("2014-12-25 10:08:15", "%Y-%m-%d %H:%M:%S").unwrap()
-        );
-    }
-
-    #[test(tokio::test)]
-    async fn test_currency_guid() {
-        let query = setup().await;
-        let result = query.currency("EUR").await.unwrap();
-
-        assert_eq!(result.len(), 11);
+        assert_eq!(transaction.description, "income 1");
     }
 }

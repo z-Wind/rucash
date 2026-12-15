@@ -2,2048 +2,383 @@
 pub(crate) mod mysql;
 #[cfg(feature = "postgresql")]
 pub(crate) mod postgresql;
+pub(crate) mod row;
 #[cfg(feature = "sqlite")]
 pub(crate) mod sqlite;
 #[cfg(feature = "xml")]
 pub(crate) mod xml;
 
-use chrono::NaiveDateTime;
+use std::future::Future;
 
 use crate::error::Error;
+use row::{AccountRow, CommodityRow, PriceRow, QuantitySumRow, SplitRow, TransactionRow};
 
+/// Keeps the accounts whose name contains `needle`, ignoring case (Unicode-aware).
+///
+/// Every backend's `contains_name_ignore_case` goes through this, so they all
+/// agree on what matches; SQL `LIKE` would treat `%`/`_` in the input as
+/// wildcards and, in `SQLite`, only folds ASCII case.
+pub(crate) fn filter_name_contains_ignore_case(
+    accounts: Vec<AccountRow>,
+    needle: &str,
+) -> Vec<AccountRow> {
+    let needle = needle.to_lowercase();
+    accounts
+        .into_iter()
+        .filter(|a| a.name.to_lowercase().contains(&needle))
+        .collect()
+}
+
+/// A read-only `GnuCash` book. Implemented by every backend.
 pub trait Query:
     Clone + Sync + Send + AccountQ + CommodityQ + PriceQ + SplitQ + TransactionQ
 {
-    fn accounts(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Vec<<Self as AccountQ>::Item>, Error>> + Send
-    {
-        async { AccountQ::all(self).await }
-    }
-    fn accounts_contains_name_ignore_case(
-        &self,
-        name: &str,
-    ) -> impl std::future::Future<Output = Result<Vec<<Self as AccountQ>::Item>, Error>> + Send
-    {
-        async { AccountQ::contains_name_ignore_case(self, name).await }
-    }
-    fn splits(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Vec<<Self as SplitQ>::Item>, Error>> + Send {
-        async { SplitQ::all(self).await }
-    }
-    fn transactions(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Vec<<Self as TransactionQ>::Item>, Error>> + Send
-    {
-        async { TransactionQ::all(self).await }
-    }
-    fn prices(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Vec<<Self as PriceQ>::Item>, Error>> + Send {
-        async { PriceQ::all(self).await }
-    }
-    fn currencies(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Vec<<Self as CommodityQ>::Item>, Error>> + Send
-    {
-        async { CommodityQ::namespace(self, "CURRENCY").await }
-    }
-    fn commodities(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Vec<<Self as CommodityQ>::Item>, Error>> + Send
-    {
-        async { CommodityQ::all(self).await }
-    }
 }
 
 pub trait AccountQ {
-    type Item: AccountT;
-
-    fn all(&self) -> impl std::future::Future<Output = Result<Vec<Self::Item>, Error>> + Send;
-    fn guid(
-        &self,
-        guid: &str,
-    ) -> impl std::future::Future<Output = Result<Option<Self::Item>, Error>> + Send;
-    fn commodity(
-        &self,
-        guid: &str,
-    ) -> impl std::future::Future<Output = Result<Vec<Self::Item>, Error>> + Send;
-    fn parent(
-        &self,
-        guid: &str,
-    ) -> impl std::future::Future<Output = Result<Vec<Self::Item>, Error>> + Send;
-    fn name(
-        &self,
-        name: &str,
-    ) -> impl std::future::Future<Output = Result<Vec<Self::Item>, Error>> + Send;
+    fn all(&self) -> impl Future<Output = Result<Vec<AccountRow>, Error>> + Send;
+    fn guid(&self, guid: &str) -> impl Future<Output = Result<Option<AccountRow>, Error>> + Send;
+    fn commodity(&self, guid: &str) -> impl Future<Output = Result<Vec<AccountRow>, Error>> + Send;
+    fn parent(&self, guid: &str) -> impl Future<Output = Result<Vec<AccountRow>, Error>> + Send;
+    fn name(&self, name: &str) -> impl Future<Output = Result<Vec<AccountRow>, Error>> + Send;
     fn contains_name_ignore_case(
         &self,
         name: &str,
-    ) -> impl std::future::Future<Output = Result<Vec<Self::Item>, Error>> + Send;
+    ) -> impl Future<Output = Result<Vec<AccountRow>, Error>> + Send;
 }
 
 pub trait CommodityQ {
-    type Item: CommodityT;
-
-    fn all(&self) -> impl std::future::Future<Output = Result<Vec<Self::Item>, Error>> + Send;
-    fn guid(
-        &self,
-        guid: &str,
-    ) -> impl std::future::Future<Output = Result<Option<Self::Item>, Error>> + Send;
+    fn all(&self) -> impl Future<Output = Result<Vec<CommodityRow>, Error>> + Send;
+    fn guid(&self, guid: &str) -> impl Future<Output = Result<Option<CommodityRow>, Error>> + Send;
     fn namespace(
         &self,
-        guid: &str,
-    ) -> impl std::future::Future<Output = Result<Vec<Self::Item>, Error>> + Send;
+        namespace: &str,
+    ) -> impl Future<Output = Result<Vec<CommodityRow>, Error>> + Send;
 }
 
 pub trait PriceQ {
-    type Item: PriceT;
-
-    fn all(&self) -> impl std::future::Future<Output = Result<Vec<Self::Item>, Error>> + Send;
-    fn guid(
-        &self,
-        guid: &str,
-    ) -> impl std::future::Future<Output = Result<Option<Self::Item>, Error>> + Send;
-    fn commodity(
-        &self,
-        guid: &str,
-    ) -> impl std::future::Future<Output = Result<Vec<Self::Item>, Error>> + Send;
-    fn currency(
-        &self,
-        guid: &str,
-    ) -> impl std::future::Future<Output = Result<Vec<Self::Item>, Error>> + Send;
+    fn all(&self) -> impl Future<Output = Result<Vec<PriceRow>, Error>> + Send;
+    fn guid(&self, guid: &str) -> impl Future<Output = Result<Option<PriceRow>, Error>> + Send;
+    fn commodity(&self, guid: &str) -> impl Future<Output = Result<Vec<PriceRow>, Error>> + Send;
+    fn currency(&self, guid: &str) -> impl Future<Output = Result<Vec<PriceRow>, Error>> + Send;
     fn commodity_or_currency(
         &self,
         guid: &str,
-    ) -> impl std::future::Future<Output = Result<Vec<Self::Item>, Error>> + Send;
+    ) -> impl Future<Output = Result<Vec<PriceRow>, Error>> + Send;
+    /// For each (commodity, currency) pair, its most recent price; several if
+    /// they share that timestamp. A price table can hold a quote for every
+    /// day, so this is what exchange rates are built from.
+    fn latest(&self) -> impl Future<Output = Result<Vec<PriceRow>, Error>> + Send;
 }
 
 pub trait SplitQ {
-    type Item: SplitT;
-
-    fn all(&self) -> impl std::future::Future<Output = Result<Vec<Self::Item>, Error>> + Send;
-    fn guid(
+    fn all(&self) -> impl Future<Output = Result<Vec<SplitRow>, Error>> + Send;
+    fn guid(&self, guid: &str) -> impl Future<Output = Result<Option<SplitRow>, Error>> + Send;
+    fn account(&self, guid: &str) -> impl Future<Output = Result<Vec<SplitRow>, Error>> + Send;
+    fn transaction(&self, guid: &str) -> impl Future<Output = Result<Vec<SplitRow>, Error>> + Send;
+    /// Exact totals of the account's split quantities, one entry per distinct
+    /// `quantity_denom`; empty if the account has no splits. Computed by the
+    /// backend so that no split has to be loaded just to be added up.
+    fn quantity_sums(
         &self,
-        guid: &str,
-    ) -> impl std::future::Future<Output = Result<Option<Self::Item>, Error>> + Send;
-    fn account(
-        &self,
-        guid: &str,
-    ) -> impl std::future::Future<Output = Result<Vec<Self::Item>, Error>> + Send;
-    fn transaction(
-        &self,
-        guid: &str,
-    ) -> impl std::future::Future<Output = Result<Vec<Self::Item>, Error>> + Send;
+        account_guid: &str,
+    ) -> impl Future<Output = Result<Vec<QuantitySumRow>, Error>> + Send;
 }
 
 pub trait TransactionQ {
-    type Item: TransactionT;
-
-    fn all(&self) -> impl std::future::Future<Output = Result<Vec<Self::Item>, Error>> + Send;
+    fn all(&self) -> impl Future<Output = Result<Vec<TransactionRow>, Error>> + Send;
     fn guid(
         &self,
         guid: &str,
-    ) -> impl std::future::Future<Output = Result<Option<Self::Item>, Error>> + Send;
+    ) -> impl Future<Output = Result<Option<TransactionRow>, Error>> + Send;
     fn currency(
         &self,
         guid: &str,
-    ) -> impl std::future::Future<Output = Result<Vec<Self::Item>, Error>> + Send;
-}
-
-pub trait AccountT {
-    fn guid(&self) -> &str;
-    fn name(&self) -> &str;
-    fn account_type(&self) -> &str;
-    fn commodity_guid(&self) -> &str;
-    fn commodity_scu(&self) -> i64;
-    fn non_std_scu(&self) -> bool;
-    fn parent_guid(&self) -> &str;
-    fn code(&self) -> &str;
-    fn description(&self) -> &str;
-    fn hidden(&self) -> bool;
-    fn placeholder(&self) -> bool;
-}
-pub trait CommodityT {
-    fn guid(&self) -> &str;
-    fn namespace(&self) -> &str;
-    fn mnemonic(&self) -> &str;
-    fn fullname(&self) -> &str;
-    fn cusip(&self) -> &str;
-    fn fraction(&self) -> i64;
-    fn quote_flag(&self) -> bool;
-    fn quote_source(&self) -> &str;
-    fn quote_tz(&self) -> &str;
-}
-pub trait PriceT {
-    fn guid(&self) -> &str;
-    fn commodity_guid(&self) -> &str;
-    fn currency_guid(&self) -> &str;
-    fn datetime(&self) -> NaiveDateTime;
-    fn source(&self) -> &str;
-    fn r#type(&self) -> &str;
-    fn value(&self) -> crate::Num;
-}
-pub trait SplitT {
-    fn guid(&self) -> &str;
-    fn tx_guid(&self) -> &str;
-    fn account_guid(&self) -> &str;
-    fn memo(&self) -> &str;
-    fn action(&self) -> &str;
-    fn reconcile_state(&self) -> bool;
-    fn reconcile_datetime(&self) -> Option<NaiveDateTime>;
-    fn lot_guid(&self) -> &str;
-    fn value(&self) -> crate::Num;
-    fn quantity(&self) -> crate::Num;
-}
-pub trait TransactionT {
-    fn guid(&self) -> &str;
-    fn currency_guid(&self) -> &str;
-    fn num(&self) -> &str;
-    fn post_datetime(&self) -> NaiveDateTime;
-    fn enter_datetime(&self) -> NaiveDateTime;
-    fn description(&self) -> &str;
+    ) -> impl Future<Output = Result<Vec<TransactionRow>, Error>> + Send;
 }
 
 #[cfg(test)]
 mod tests {
-    #[cfg(not(feature = "decimal"))]
-    use float_cmp::assert_approx_eq;
-    #[cfg(feature = "decimal")]
     use rust_decimal::Decimal;
-    use tokio::sync::OnceCell;
+
+    use crate::model::ReconcileState;
+    use crate::test_support::{
+        ASSET, CASH, CURRENT, Fixture, PRICE, ROOT, SPLIT, TRANSACTION, assert_num, backend_tests,
+        datetime,
+    };
 
     use super::*;
 
-    #[cfg(feature = "sqlite")]
-    mod sqlite {
+    mod name_filter {
         use super::*;
 
-        use crate::SQLiteQuery;
-
-        static Q: OnceCell<SQLiteQuery> = OnceCell::const_new();
-        async fn setup() -> &'static SQLiteQuery {
-            Q.get_or_init(|| async {
-                let uri: &str = &format!(
-                    "{}/tests/db/sqlite/complex_sample.gnucash",
-                    env!("CARGO_MANIFEST_DIR")
-                );
-
-                tracing::info!("work_dir: {:?}", std::env::current_dir());
-                SQLiteQuery::new(uri).unwrap()
-            })
-            .await
-        }
-
-        mod query {
-            use pretty_assertions::assert_eq;
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_accounts() {
-                let query = setup().await;
-                let result = query.accounts().await.unwrap();
-                assert_eq!(result.len(), 21);
-            }
-
-            #[test(tokio::test)]
-            async fn test_accounts_contains_name() {
-                let query = setup().await;
-                let result = query
-                    .accounts_contains_name_ignore_case("aS")
-                    .await
-                    .unwrap();
-                assert_eq!(result.len(), 3);
-            }
-
-            #[test(tokio::test)]
-            async fn test_splits() {
-                let query = setup().await;
-                let result = query.splits().await.unwrap();
-                assert_eq!(result.len(), 25);
-            }
-
-            #[test(tokio::test)]
-            async fn test_transactions() {
-                let query = setup().await;
-                let result = query.transactions().await.unwrap();
-                assert_eq!(result.len(), 11);
-            }
-
-            #[test(tokio::test)]
-            async fn test_prices() {
-                let query = setup().await;
-                let result = query.prices().await.unwrap();
-                assert_eq!(result.len(), 5);
-            }
-
-            #[test(tokio::test)]
-            async fn test_commodities() {
-                let query = setup().await;
-                let result = query.commodities().await.unwrap();
-                assert_eq!(result.len(), 5);
-            }
-
-            #[test(tokio::test)]
-            async fn test_currencies() {
-                let query = setup().await;
-                let result = query.currencies().await.unwrap();
-                assert_eq!(result.len(), 4);
+        fn named(name: &'static str) -> AccountRow {
+            AccountRow {
+                name: name.to_string(),
+                ..AccountRow::default()
             }
         }
-        mod account_q {
-            use test_log::test;
 
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = AccountQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 21);
-            }
-
-            #[test(tokio::test)]
-            async fn test_guid() {
-                let query = setup().await;
-                let result = AccountQ::guid(query, "fcd795021c976ba75621ec39e75f6214")
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(result.guid, "fcd795021c976ba75621ec39e75f6214");
-            }
-
-            #[test(tokio::test)]
-            async fn test_commodity_guid() {
-                let query = setup().await;
-                let result = AccountQ::commodity(query, "346629655191dcf59a7e2c2a85b70f69")
-                    .await
-                    .unwrap();
-                assert!(
-                    result
-                        .iter()
-                        .map(|x| &x.guid)
-                        .any(|guid| guid == "fcd795021c976ba75621ec39e75f6214"),
-                    "result does not contains fcd795021c976ba75621ec39e75f6214"
-                );
-            }
-
-            #[test(tokio::test)]
-            async fn test_parent_guid() {
-                let query = setup().await;
-                let result = AccountQ::parent(query, "fcd795021c976ba75621ec39e75f6214")
-                    .await
-                    .unwrap();
-                assert_eq!(result[0].guid, "3bc319753945b6dba3e1928abed49e35");
-            }
-
-            #[test(tokio::test)]
-            async fn test_name() {
-                let query = setup().await;
-                let result = AccountQ::name(query, "Asset").await.unwrap();
-                assert_eq!(result[0].guid, "fcd795021c976ba75621ec39e75f6214");
-            }
-
-            #[test(tokio::test)]
-            async fn test_contains_name_ignore_case() {
-                let query = setup().await;
-                let result = AccountQ::contains_name_ignore_case(query, "aS")
-                    .await
-                    .unwrap();
-                assert_eq!(result.len(), 3);
-            }
+        fn search(needle: &str) -> Vec<String> {
+            let accounts = vec![
+                named("Assets"),
+                named("a_b"),
+                named("axb"),
+                named("100% Bond"),
+                named("Ärzte"),
+                named("台股"),
+            ];
+            filter_name_contains_ignore_case(accounts, needle)
+                .into_iter()
+                .map(|a| a.name)
+                .collect()
         }
-        mod commodity_q {
-            use test_log::test;
 
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = CommodityQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 5);
-            }
-
-            #[test(tokio::test)]
-            async fn test_guid() {
-                let query = setup().await;
-                let result = CommodityQ::guid(query, "346629655191dcf59a7e2c2a85b70f69")
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(result.fullname.as_ref().unwrap(), "Euro");
-            }
-
-            #[test(tokio::test)]
-            async fn test_namespace() {
-                let query = setup().await;
-                let result = CommodityQ::namespace(query, "CURRENCY").await.unwrap();
-                assert_eq!(result.len(), 4);
-            }
+        #[test]
+        fn wildcards_are_literal() {
+            assert_eq!(search("_"), ["a_b"]);
+            assert_eq!(search("%"), ["100% Bond"]);
         }
-        mod price_q {
-            use test_log::test;
 
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = PriceQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 5);
-            }
-
-            #[test(tokio::test)]
-            async fn test_guid() {
-                let query = setup().await;
-                let result = PriceQ::guid(query, "0d6684f44fb018e882de76094ed9c433")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.value(), 1.5);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.value(), Decimal::new(15, 1));
-            }
-
-            #[test(tokio::test)]
-            async fn test_commodity_guid() {
-                let query = setup().await;
-                let result = PriceQ::commodity(query, "d821d6776fde9f7c2d01b67876406fd3")
-                    .await
-                    .unwrap();
-
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result[0].value(), 1.5);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result[0].value(), Decimal::new(15, 1));
-            }
-
-            #[test(tokio::test)]
-            async fn test_currency_guid() {
-                let query = setup().await;
-                let result = PriceQ::currency(query, "5f586908098232e67edb1371408bfaa8")
-                    .await
-                    .unwrap();
-
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result[0].value(), 1.5);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result[0].value(), Decimal::new(15, 1));
-            }
-
-            #[test(tokio::test)]
-            async fn test_commodity_or_currency_guid() {
-                let query = setup().await;
-                let result =
-                    PriceQ::commodity_or_currency(query, "5f586908098232e67edb1371408bfaa8")
-                        .await
-                        .unwrap();
-                assert_eq!(result.len(), 4);
-            }
-        }
-        mod split_q {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = SplitQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 25);
-            }
-
-            #[test(tokio::test)]
-            async fn test_guid() {
-                let query = setup().await;
-                let result = SplitQ::guid(query, "de832fe97e37811a7fff7e28b3a43425")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.value(), 150.0);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.value(), Decimal::new(150, 0));
-            }
-
-            #[test(tokio::test)]
-            async fn test_account_guid() {
-                let query = setup().await;
-                let result = SplitQ::account(query, "93fc043c3062aaa1297b30e543d2cd0d")
-                    .await
-                    .unwrap();
-                assert_eq!(result.len(), 3);
-            }
-
-            #[test(tokio::test)]
-            async fn test_tx_guid() {
-                let query = setup().await;
-                let result = SplitQ::transaction(query, "6c8876003c4a6026e38e3afb67d6f2b1")
-                    .await
-                    .unwrap();
-                assert_eq!(result.len(), 2);
-            }
-        }
-        mod transaction_q {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = TransactionQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 11);
-            }
-
-            #[test(tokio::test)]
-            async fn test_by_guid() {
-                let query = setup().await;
-                let result = TransactionQ::guid(query, "6c8876003c4a6026e38e3afb67d6f2b1")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(
-                    result.post_date,
-                    NaiveDateTime::parse_from_str("2014-12-24 10:59:00", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-
-                assert_eq!(
-                    result.enter_date,
-                    NaiveDateTime::parse_from_str("2014-12-25 10:08:15", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-            }
-
-            #[test(tokio::test)]
-            async fn test_currency_guid() {
-                let query = setup().await;
-                let result = TransactionQ::currency(query, "346629655191dcf59a7e2c2a85b70f69")
-                    .await
-                    .unwrap();
-
-                assert_eq!(result.len(), 11);
-            }
-        }
-        mod account_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = AccountQ::guid(query, "fcd795021c976ba75621ec39e75f6214")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(result.guid(), "fcd795021c976ba75621ec39e75f6214");
-                assert_eq!(result.name(), "Asset");
-                assert_eq!(result.account_type(), "ASSET");
-                assert_eq!(result.commodity_guid(), "346629655191dcf59a7e2c2a85b70f69");
-                assert_eq!(result.commodity_scu(), 100);
-                assert!(!result.non_std_scu());
-                assert_eq!(result.parent_guid(), "00622dda21937b29e494179de5013f82");
-                assert_eq!(result.code(), "");
-                assert_eq!(result.description(), "");
-                assert!(!result.hidden());
-                assert!(result.placeholder());
-            }
-        }
-        mod commodity_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = CommodityQ::guid(query, "346629655191dcf59a7e2c2a85b70f69")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(result.guid(), "346629655191dcf59a7e2c2a85b70f69");
-                assert_eq!(result.namespace(), "CURRENCY");
-                assert_eq!(result.mnemonic(), "EUR");
-                assert_eq!(result.fullname(), "Euro");
-                assert_eq!(result.cusip(), "978");
-                assert_eq!(result.fraction(), 100);
-                assert!(result.quote_flag());
-                assert_eq!(result.quote_source(), "currency");
-                assert_eq!(result.quote_tz(), "");
-            }
-        }
-        mod price_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = PriceQ::guid(query, "0d6684f44fb018e882de76094ed9c433")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(result.guid(), "0d6684f44fb018e882de76094ed9c433");
-                assert_eq!(result.commodity_guid(), "d821d6776fde9f7c2d01b67876406fd3");
-                assert_eq!(result.currency_guid(), "5f586908098232e67edb1371408bfaa8");
-                assert_eq!(
-                    result.datetime(),
-                    NaiveDateTime::parse_from_str("2018-02-20 23:00:00", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-                assert_eq!(result.source(), "user:price-editor");
-                assert_eq!(result.r#type(), "unknown");
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.value(), 1.5);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.value(), Decimal::new(15, 1));
-            }
-        }
-        mod split_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = SplitQ::guid(query, "de832fe97e37811a7fff7e28b3a43425")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(result.guid(), "de832fe97e37811a7fff7e28b3a43425");
-                assert_eq!(result.tx_guid(), "6c8876003c4a6026e38e3afb67d6f2b1");
-                assert_eq!(result.account_guid(), "93fc043c3062aaa1297b30e543d2cd0d");
-                assert_eq!(result.memo(), "");
-                assert_eq!(result.action(), "");
-                assert!(!result.reconcile_state());
-                assert_eq!(result.reconcile_datetime(), None);
-                assert_eq!(result.lot_guid(), "");
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.value(), 150.0);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.value(), Decimal::new(150, 0));
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.quantity(), 150.0);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.quantity(), Decimal::new(150, 0));
-            }
-        }
-        mod transaction_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = TransactionQ::guid(query, "6c8876003c4a6026e38e3afb67d6f2b1")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(result.guid(), "6c8876003c4a6026e38e3afb67d6f2b1");
-                assert_eq!(result.currency_guid(), "346629655191dcf59a7e2c2a85b70f69");
-                assert_eq!(result.num(), "");
-                assert_eq!(
-                    result.post_datetime(),
-                    NaiveDateTime::parse_from_str("2014-12-24 10:59:00", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-                assert_eq!(
-                    result.enter_datetime(),
-                    NaiveDateTime::parse_from_str("2014-12-25 10:08:15", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-                assert_eq!(result.description(), "income 1");
-            }
+        #[test]
+        fn case_is_ignored_beyond_ascii() {
+            assert_eq!(search("aS"), ["Assets"]);
+            assert_eq!(search("ärz"), ["Ärzte"]);
+            assert_eq!(search("台"), ["台股"]);
         }
     }
 
-    #[cfg(feature = "mysql")]
-    mod mysql {
-        use crate::MySQLQuery;
-
-        use super::*;
-
-        static Q: OnceCell<MySQLQuery> = OnceCell::const_new();
-        async fn setup() -> &'static MySQLQuery {
-            Q.get_or_init(|| async {
-                let uri: &str = "mysql://user:secret@localhost/complex_sample.gnucash";
-                MySQLQuery::new(uri).await.unwrap()
-            })
-            .await
-        }
-
-        mod query {
-            use pretty_assertions::assert_eq;
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_accounts() {
-                let query = setup().await;
-                let result = query.accounts().await.unwrap();
-                assert_eq!(result.len(), 21);
-            }
-
-            #[test(tokio::test)]
-            async fn test_accounts_contains_name() {
-                let query = setup().await;
-                let result = query
-                    .accounts_contains_name_ignore_case("aS")
-                    .await
-                    .unwrap();
-                assert_eq!(result.len(), 3);
-            }
-
-            #[test(tokio::test)]
-            async fn test_splits() {
-                let query = setup().await;
-                let result = query.splits().await.unwrap();
-                assert_eq!(result.len(), 25);
-            }
-
-            #[test(tokio::test)]
-            async fn test_transactions() {
-                let query = setup().await;
-                let result = query.transactions().await.unwrap();
-                assert_eq!(result.len(), 11);
-            }
-
-            #[test(tokio::test)]
-            async fn test_prices() {
-                let query = setup().await;
-                let result = query.prices().await.unwrap();
-                assert_eq!(result.len(), 5);
-            }
-
-            #[test(tokio::test)]
-            async fn test_commodities() {
-                let query = setup().await;
-                let result = query.commodities().await.unwrap();
-                assert_eq!(result.len(), 5);
-            }
-
-            #[test(tokio::test)]
-            async fn test_currencies() {
-                let query = setup().await;
-                let result = query.currencies().await.unwrap();
-                assert_eq!(result.len(), 4);
-            }
-        }
-        mod account_q {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = AccountQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 21);
-            }
-
-            #[test(tokio::test)]
-            async fn test_guid() {
-                let query = setup().await;
-                let result = AccountQ::guid(query, "fcd795021c976ba75621ec39e75f6214")
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(result.guid, "fcd795021c976ba75621ec39e75f6214");
-            }
-
-            #[test(tokio::test)]
-            async fn test_commodity_guid() {
-                let query = setup().await;
-                let result = AccountQ::commodity(query, "346629655191dcf59a7e2c2a85b70f69")
-                    .await
-                    .unwrap();
-                assert!(
-                    result
-                        .iter()
-                        .map(|x| &x.guid)
-                        .any(|guid| guid == "fcd795021c976ba75621ec39e75f6214"),
-                    "result does not contains fcd795021c976ba75621ec39e75f6214"
-                );
-            }
-
-            #[test(tokio::test)]
-            async fn test_parent_guid() {
-                let query = setup().await;
-                let result = AccountQ::parent(query, "fcd795021c976ba75621ec39e75f6214")
-                    .await
-                    .unwrap();
-                assert!(
-                    result
-                        .iter()
-                        .map(|x| &x.guid)
-                        .any(|guid| guid == "3bc319753945b6dba3e1928abed49e35"),
-                    "result does not contains 3bc319753945b6dba3e1928abed49e35"
-                );
-            }
-
-            #[test(tokio::test)]
-            async fn test_name() {
-                let query = setup().await;
-                let result = AccountQ::name(query, "Asset").await.unwrap();
-                assert_eq!(result[0].guid, "fcd795021c976ba75621ec39e75f6214");
-            }
-
-            #[test(tokio::test)]
-            async fn test_contains_name_ignore_case() {
-                let query = setup().await;
-                let result = AccountQ::contains_name_ignore_case(query, "aS")
-                    .await
-                    .unwrap();
-                assert_eq!(result.len(), 3);
-            }
-        }
-        mod commodity_q {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = CommodityQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 5);
-            }
-
-            #[test(tokio::test)]
-            async fn test_guid() {
-                let query = setup().await;
-                let result = CommodityQ::guid(query, "346629655191dcf59a7e2c2a85b70f69")
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(result.fullname.as_ref().unwrap(), "Euro");
-            }
-
-            #[test(tokio::test)]
-            async fn test_namespace() {
-                let query = setup().await;
-                let result = CommodityQ::namespace(query, "CURRENCY").await.unwrap();
-                assert_eq!(result.len(), 4);
-            }
-        }
-        mod price_q {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = PriceQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 5);
-            }
-
-            #[test(tokio::test)]
-            async fn test_guid() {
-                let query = setup().await;
-                let result = PriceQ::guid(query, "0d6684f44fb018e882de76094ed9c433")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.value(), 1.5);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.value(), Decimal::new(15, 1));
-            }
-
-            #[test(tokio::test)]
-            async fn test_commodity_guid() {
-                let query = setup().await;
-                let result = PriceQ::commodity(query, "d821d6776fde9f7c2d01b67876406fd3")
-                    .await
-                    .unwrap();
-
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result[0].value(), 1.5);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result[0].value(), Decimal::new(15, 1));
-            }
-
-            #[test(tokio::test)]
-            async fn test_currency_guid() {
-                let query = setup().await;
-                let result = PriceQ::currency(query, "5f586908098232e67edb1371408bfaa8")
-                    .await
-                    .unwrap();
-
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result[0].value(), 1.5);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result[0].value(), Decimal::new(15, 1));
-            }
-
-            #[test(tokio::test)]
-            async fn test_commodity_or_currency_guid() {
-                let query = setup().await;
-                let result =
-                    PriceQ::commodity_or_currency(query, "5f586908098232e67edb1371408bfaa8")
-                        .await
-                        .unwrap();
-                assert_eq!(result.len(), 4);
-            }
-        }
-        mod split_q {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = SplitQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 25);
-            }
-
-            #[test(tokio::test)]
-            async fn test_guid() {
-                let query = setup().await;
-                let result = SplitQ::guid(query, "de832fe97e37811a7fff7e28b3a43425")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.value(), 150.0);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.value(), Decimal::new(150, 0));
-            }
-
-            #[test(tokio::test)]
-            async fn test_account_guid() {
-                let query = setup().await;
-                let result = SplitQ::account(query, "93fc043c3062aaa1297b30e543d2cd0d")
-                    .await
-                    .unwrap();
-                assert_eq!(result.len(), 3);
-            }
-
-            #[test(tokio::test)]
-            async fn test_tx_guid() {
-                let query = setup().await;
-                let result = SplitQ::transaction(query, "6c8876003c4a6026e38e3afb67d6f2b1")
-                    .await
-                    .unwrap();
-                assert_eq!(result.len(), 2);
-            }
-        }
-        mod transaction_q {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = TransactionQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 11);
-            }
-
-            #[test(tokio::test)]
-            async fn test_by_guid() {
-                let query = setup().await;
-                let result = TransactionQ::guid(query, "6c8876003c4a6026e38e3afb67d6f2b1")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(
-                    result.post_date,
-                    NaiveDateTime::parse_from_str("2014-12-24 10:59:00", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-
-                assert_eq!(
-                    result.enter_date,
-                    NaiveDateTime::parse_from_str("2014-12-25 10:08:15", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-            }
-
-            #[test(tokio::test)]
-            async fn test_currency_guid() {
-                let query = setup().await;
-                let result = TransactionQ::currency(query, "346629655191dcf59a7e2c2a85b70f69")
-                    .await
-                    .unwrap();
-
-                assert_eq!(result.len(), 11);
-            }
-        }
-        mod account_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = AccountQ::guid(query, "fcd795021c976ba75621ec39e75f6214")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(result.guid(), "fcd795021c976ba75621ec39e75f6214");
-                assert_eq!(result.name(), "Asset");
-                assert_eq!(result.account_type(), "ASSET");
-                assert_eq!(result.commodity_guid(), "346629655191dcf59a7e2c2a85b70f69");
-                assert_eq!(result.commodity_scu(), 100);
-                assert!(!result.non_std_scu());
-                assert_eq!(result.parent_guid(), "00622dda21937b29e494179de5013f82");
-                assert_eq!(result.code(), "");
-                assert_eq!(result.description(), "");
-                assert!(!result.hidden());
-                assert!(result.placeholder());
-            }
-        }
-        mod commodity_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = CommodityQ::guid(query, "346629655191dcf59a7e2c2a85b70f69")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(result.guid(), "346629655191dcf59a7e2c2a85b70f69");
-                assert_eq!(result.namespace(), "CURRENCY");
-                assert_eq!(result.mnemonic(), "EUR");
-                assert_eq!(result.fullname(), "Euro");
-                assert_eq!(result.cusip(), "978");
-                assert_eq!(result.fraction(), 100);
-                assert!(result.quote_flag());
-                assert_eq!(result.quote_source(), "currency");
-                assert_eq!(result.quote_tz(), "");
-            }
-        }
-        mod price_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = PriceQ::guid(query, "0d6684f44fb018e882de76094ed9c433")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(result.guid(), "0d6684f44fb018e882de76094ed9c433");
-                assert_eq!(result.commodity_guid(), "d821d6776fde9f7c2d01b67876406fd3");
-                assert_eq!(result.currency_guid(), "5f586908098232e67edb1371408bfaa8");
-                assert_eq!(
-                    result.datetime(),
-                    NaiveDateTime::parse_from_str("2018-02-20 23:00:00", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-                assert_eq!(result.source(), "user:price-editor");
-                assert_eq!(result.r#type(), "unknown");
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.value(), 1.5);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.value(), Decimal::new(15, 1));
-            }
-        }
-        mod split_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = SplitQ::guid(query, "de832fe97e37811a7fff7e28b3a43425")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(result.guid(), "de832fe97e37811a7fff7e28b3a43425");
-                assert_eq!(result.tx_guid(), "6c8876003c4a6026e38e3afb67d6f2b1");
-                assert_eq!(result.account_guid(), "93fc043c3062aaa1297b30e543d2cd0d");
-                assert_eq!(result.memo(), "");
-                assert_eq!(result.action(), "");
-                assert!(!result.reconcile_state());
-                assert_eq!(result.reconcile_datetime(), None);
-                assert_eq!(result.lot_guid(), "");
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.value(), 150.0);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.value(), Decimal::new(150, 0));
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.quantity(), 150.0);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.quantity(), Decimal::new(150, 0));
-            }
-        }
-        mod transaction_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = TransactionQ::guid(query, "6c8876003c4a6026e38e3afb67d6f2b1")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(result.guid(), "6c8876003c4a6026e38e3afb67d6f2b1");
-                assert_eq!(result.currency_guid(), "346629655191dcf59a7e2c2a85b70f69");
-                assert_eq!(result.num(), "");
-                assert_eq!(
-                    result.post_datetime(),
-                    NaiveDateTime::parse_from_str("2014-12-24 10:59:00", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-                assert_eq!(
-                    result.enter_datetime(),
-                    NaiveDateTime::parse_from_str("2014-12-25 10:08:15", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-                assert_eq!(result.description(), "income 1");
-            }
-        }
+    async fn query<Q: Query>(q: Q, f: &Fixture) {
+        assert_eq!(AccountQ::all(&q).await.unwrap().len(), f.accounts);
+        let found = AccountQ::contains_name_ignore_case(&q, "aS").await.unwrap();
+        assert_eq!(found.len(), 3);
+        assert_eq!(SplitQ::all(&q).await.unwrap().len(), 25);
+        assert_eq!(TransactionQ::all(&q).await.unwrap().len(), 11);
+        assert_eq!(PriceQ::all(&q).await.unwrap().len(), 5);
+        assert_eq!(CommodityQ::all(&q).await.unwrap().len(), f.commodities);
     }
 
-    #[cfg(feature = "postgresql")]
-    mod postgresql {
-        use crate::PostgreSQLQuery;
+    async fn account_q<Q: Query>(q: Q, f: &Fixture) {
+        assert_eq!(AccountQ::all(&q).await.unwrap().len(), f.accounts);
 
-        use super::*;
+        let asset = AccountQ::guid(&q, ASSET).await.unwrap().unwrap();
+        assert_eq!(asset.guid, ASSET);
 
-        static Q: OnceCell<PostgreSQLQuery> = OnceCell::const_new();
-        async fn setup() -> &'static PostgreSQLQuery {
-            Q.get_or_init(|| async {
-                let uri = "postgresql://user:secret@localhost:5432/complex_sample.gnucash";
-                PostgreSQLQuery::new(uri).await.unwrap()
-            })
-            .await
-        }
+        let by_commodity = AccountQ::commodity(&q, f.eur).await.unwrap();
+        assert!(
+            by_commodity
+                .iter()
+                .map(|r| r.guid.as_str())
+                .collect::<Vec<_>>()
+                .contains(&ASSET)
+        );
 
-        mod query {
-            use pretty_assertions::assert_eq;
-            use test_log::test;
+        let siblings = AccountQ::parent(&q, ASSET).await.unwrap();
+        assert!(
+            siblings
+                .iter()
+                .map(|r| r.guid.as_str())
+                .collect::<Vec<_>>()
+                .contains(&CURRENT)
+        );
 
-            use super::*;
+        let by_name = AccountQ::name(&q, "Asset").await.unwrap();
+        assert_eq!(
+            by_name.iter().map(|r| r.guid.as_str()).collect::<Vec<_>>(),
+            [ASSET]
+        );
 
-            #[test(tokio::test)]
-            async fn test_accounts() {
-                let query = setup().await;
-                let result = query.accounts().await.unwrap();
-                assert_eq!(result.len(), 21);
-            }
-
-            #[test(tokio::test)]
-            async fn test_accounts_contains_name() {
-                let query = setup().await;
-                let result = query
-                    .accounts_contains_name_ignore_case("aS")
-                    .await
-                    .unwrap();
-                assert_eq!(result.len(), 3);
-            }
-
-            #[test(tokio::test)]
-            async fn test_splits() {
-                let query = setup().await;
-                let result = query.splits().await.unwrap();
-                assert_eq!(result.len(), 25);
-            }
-
-            #[test(tokio::test)]
-            async fn test_transactions() {
-                let query = setup().await;
-                let result = query.transactions().await.unwrap();
-                assert_eq!(result.len(), 11);
-            }
-
-            #[test(tokio::test)]
-            async fn test_prices() {
-                let query = setup().await;
-                let result = query.prices().await.unwrap();
-                assert_eq!(result.len(), 5);
-            }
-
-            #[test(tokio::test)]
-            async fn test_commodities() {
-                let query = setup().await;
-                let result = query.commodities().await.unwrap();
-                assert_eq!(result.len(), 5);
-            }
-
-            #[test(tokio::test)]
-            async fn test_currencies() {
-                let query = setup().await;
-                let result = query.currencies().await.unwrap();
-                assert_eq!(result.len(), 4);
-            }
-        }
-        mod account_q {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = AccountQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 21);
-            }
-
-            #[test(tokio::test)]
-            async fn test_guid() {
-                let query = setup().await;
-                let result = AccountQ::guid(query, "fcd795021c976ba75621ec39e75f6214")
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(result.guid, "fcd795021c976ba75621ec39e75f6214");
-            }
-
-            #[test(tokio::test)]
-            async fn test_commodity_guid() {
-                let query = setup().await;
-                let result = AccountQ::commodity(query, "346629655191dcf59a7e2c2a85b70f69")
-                    .await
-                    .unwrap();
-                assert!(
-                    result
-                        .iter()
-                        .map(|x| &x.guid)
-                        .any(|guid| guid == "fcd795021c976ba75621ec39e75f6214"),
-                    "result does not contains fcd795021c976ba75621ec39e75f6214"
-                );
-            }
-
-            #[test(tokio::test)]
-            async fn test_parent_guid() {
-                let query = setup().await;
-                let result = AccountQ::parent(query, "fcd795021c976ba75621ec39e75f6214")
-                    .await
-                    .unwrap();
-                assert!(
-                    result
-                        .iter()
-                        .map(|x| &x.guid)
-                        .any(|guid| guid == "3bc319753945b6dba3e1928abed49e35"),
-                    "result does not contains 3bc319753945b6dba3e1928abed49e35"
-                );
-            }
-
-            #[test(tokio::test)]
-            async fn test_name() {
-                let query = setup().await;
-                let result = AccountQ::name(query, "Asset").await.unwrap();
-                assert_eq!(result[0].guid, "fcd795021c976ba75621ec39e75f6214");
-            }
-
-            #[test(tokio::test)]
-            async fn test_contains_name_ignore_case() {
-                let query = setup().await;
-                let result = AccountQ::contains_name_ignore_case(query, "aS")
-                    .await
-                    .unwrap();
-                assert_eq!(result.len(), 3);
-            }
-        }
-        mod commodity_q {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = CommodityQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 5);
-            }
-
-            #[test(tokio::test)]
-            async fn test_guid() {
-                let query = setup().await;
-                let result = CommodityQ::guid(query, "346629655191dcf59a7e2c2a85b70f69")
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(result.fullname.as_ref().unwrap(), "Euro");
-            }
-
-            #[test(tokio::test)]
-            async fn test_namespace() {
-                let query = setup().await;
-                let result = CommodityQ::namespace(query, "CURRENCY").await.unwrap();
-                assert_eq!(result.len(), 4);
-            }
-        }
-        mod price_q {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = PriceQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 5);
-            }
-
-            #[test(tokio::test)]
-            async fn test_guid() {
-                let query = setup().await;
-                let result = PriceQ::guid(query, "0d6684f44fb018e882de76094ed9c433")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.value(), 1.5);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.value(), Decimal::new(15, 1));
-            }
-
-            #[test(tokio::test)]
-            async fn test_commodity_guid() {
-                let query = setup().await;
-                let result = PriceQ::commodity(query, "d821d6776fde9f7c2d01b67876406fd3")
-                    .await
-                    .unwrap();
-
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result[0].value(), 1.5);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result[0].value(), Decimal::new(15, 1));
-            }
-
-            #[test(tokio::test)]
-            async fn test_currency_guid() {
-                let query = setup().await;
-                let result = PriceQ::currency(query, "5f586908098232e67edb1371408bfaa8")
-                    .await
-                    .unwrap();
-
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result[0].value(), 1.5);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result[0].value(), Decimal::new(15, 1));
-            }
-
-            #[test(tokio::test)]
-            async fn test_commodity_or_currency_guid() {
-                let query = setup().await;
-                let result =
-                    PriceQ::commodity_or_currency(query, "5f586908098232e67edb1371408bfaa8")
-                        .await
-                        .unwrap();
-                assert_eq!(result.len(), 4);
-            }
-        }
-        mod split_q {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = SplitQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 25);
-            }
-
-            #[test(tokio::test)]
-            async fn test_guid() {
-                let query = setup().await;
-                let result = SplitQ::guid(query, "de832fe97e37811a7fff7e28b3a43425")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.value(), 150.0);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.value(), Decimal::new(150, 0));
-            }
-
-            #[test(tokio::test)]
-            async fn test_account_guid() {
-                let query = setup().await;
-                let result = SplitQ::account(query, "93fc043c3062aaa1297b30e543d2cd0d")
-                    .await
-                    .unwrap();
-                assert_eq!(result.len(), 3);
-            }
-
-            #[test(tokio::test)]
-            async fn test_tx_guid() {
-                let query = setup().await;
-                let result = SplitQ::transaction(query, "6c8876003c4a6026e38e3afb67d6f2b1")
-                    .await
-                    .unwrap();
-                assert_eq!(result.len(), 2);
-            }
-        }
-        mod transaction_q {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = TransactionQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 11);
-            }
-
-            #[test(tokio::test)]
-            async fn test_by_guid() {
-                let query = setup().await;
-                let result = TransactionQ::guid(query, "6c8876003c4a6026e38e3afb67d6f2b1")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(
-                    result.post_date,
-                    NaiveDateTime::parse_from_str("2014-12-24 10:59:00", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-
-                assert_eq!(
-                    result.enter_date,
-                    NaiveDateTime::parse_from_str("2014-12-25 10:08:15", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-            }
-
-            #[test(tokio::test)]
-            async fn test_currency_guid() {
-                let query = setup().await;
-                let result = TransactionQ::currency(query, "346629655191dcf59a7e2c2a85b70f69")
-                    .await
-                    .unwrap();
-
-                assert_eq!(result.len(), 11);
-            }
-        }
-        mod account_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = AccountQ::guid(query, "fcd795021c976ba75621ec39e75f6214")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(result.guid(), "fcd795021c976ba75621ec39e75f6214");
-                assert_eq!(result.name(), "Asset");
-                assert_eq!(result.account_type(), "ASSET");
-                assert_eq!(result.commodity_guid(), "346629655191dcf59a7e2c2a85b70f69");
-                assert_eq!(result.commodity_scu(), 100);
-                assert!(!result.non_std_scu());
-                assert_eq!(result.parent_guid(), "00622dda21937b29e494179de5013f82");
-                assert_eq!(result.code(), "");
-                assert_eq!(result.description(), "");
-                assert!(!result.hidden());
-                assert!(result.placeholder());
-            }
-        }
-        mod commodity_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = CommodityQ::guid(query, "346629655191dcf59a7e2c2a85b70f69")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(result.guid(), "346629655191dcf59a7e2c2a85b70f69");
-                assert_eq!(result.namespace(), "CURRENCY");
-                assert_eq!(result.mnemonic(), "EUR");
-                assert_eq!(result.fullname(), "Euro");
-                assert_eq!(result.cusip(), "978");
-                assert_eq!(result.fraction(), 100);
-                assert!(result.quote_flag());
-                assert_eq!(result.quote_source(), "currency");
-                assert_eq!(result.quote_tz(), "");
-            }
-        }
-        mod price_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = PriceQ::guid(query, "0d6684f44fb018e882de76094ed9c433")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(result.guid(), "0d6684f44fb018e882de76094ed9c433");
-                assert_eq!(result.commodity_guid(), "d821d6776fde9f7c2d01b67876406fd3");
-                assert_eq!(result.currency_guid(), "5f586908098232e67edb1371408bfaa8");
-                assert_eq!(
-                    result.datetime(),
-                    NaiveDateTime::parse_from_str("2018-02-20 23:00:00", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-                assert_eq!(result.source(), "user:price-editor");
-                assert_eq!(result.r#type(), "unknown");
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.value(), 1.5);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.value(), Decimal::new(15, 1));
-            }
-        }
-        mod split_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = SplitQ::guid(query, "de832fe97e37811a7fff7e28b3a43425")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(result.guid(), "de832fe97e37811a7fff7e28b3a43425");
-                assert_eq!(result.tx_guid(), "6c8876003c4a6026e38e3afb67d6f2b1");
-                assert_eq!(result.account_guid(), "93fc043c3062aaa1297b30e543d2cd0d");
-                assert_eq!(result.memo(), "");
-                assert_eq!(result.action(), "");
-                assert!(!result.reconcile_state());
-                assert_eq!(result.reconcile_datetime(), None);
-                assert_eq!(result.lot_guid(), "");
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.value(), 150.0);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.value(), Decimal::new(150, 0));
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.quantity(), 150.0);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.quantity(), Decimal::new(150, 0));
-            }
-        }
-        mod transaction_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = TransactionQ::guid(query, "6c8876003c4a6026e38e3afb67d6f2b1")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(result.guid(), "6c8876003c4a6026e38e3afb67d6f2b1");
-                assert_eq!(result.currency_guid(), "346629655191dcf59a7e2c2a85b70f69");
-                assert_eq!(result.num(), "");
-                assert_eq!(
-                    result.post_datetime(),
-                    NaiveDateTime::parse_from_str("2014-12-24 10:59:00", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-                assert_eq!(
-                    result.enter_datetime(),
-                    NaiveDateTime::parse_from_str("2014-12-25 10:08:15", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-                assert_eq!(result.description(), "income 1");
-            }
-        }
+        let found = AccountQ::contains_name_ignore_case(&q, "aS").await.unwrap();
+        assert_eq!(found.len(), 3);
     }
 
-    #[cfg(feature = "xml")]
-    mod xml {
-        use crate::XMLQuery;
+    async fn commodity_q<Q: Query>(q: Q, f: &Fixture) {
+        assert_eq!(CommodityQ::all(&q).await.unwrap().len(), f.commodities);
 
-        use super::*;
+        let foo = CommodityQ::guid(&q, f.foo).await.unwrap().unwrap();
+        assert_eq!(foo.fullname, "Foo Inc");
 
-        static Q: OnceCell<XMLQuery> = OnceCell::const_new();
-        async fn setup() -> &'static XMLQuery {
-            Q.get_or_init(|| async {
-                let path: &str = &format!(
-                    "{}/tests/db/xml/complex_sample.gnucash",
-                    env!("CARGO_MANIFEST_DIR")
-                );
-
-                tracing::info!("work_dir: {:?}", std::env::current_dir());
-                XMLQuery::new(path).unwrap()
-            })
-            .await
-        }
-
-        mod query {
-            use pretty_assertions::assert_eq;
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_accounts() {
-                let query = setup().await;
-                let result = query.accounts().await.unwrap();
-                assert_eq!(result.len(), 20);
-            }
-
-            #[test(tokio::test)]
-            async fn test_accounts_contains_name() {
-                let query = setup().await;
-                let result = query
-                    .accounts_contains_name_ignore_case("aS")
-                    .await
-                    .unwrap();
-                assert_eq!(result.len(), 3);
-            }
-
-            #[test(tokio::test)]
-            async fn test_splits() {
-                let query = setup().await;
-                let result = query.splits().await.unwrap();
-                assert_eq!(result.len(), 25);
-            }
-
-            #[test(tokio::test)]
-            async fn test_transactions() {
-                let query = setup().await;
-                let result = query.transactions().await.unwrap();
-                assert_eq!(result.len(), 11);
-            }
-
-            #[test(tokio::test)]
-            async fn test_prices() {
-                let query = setup().await;
-                let result = query.prices().await.unwrap();
-                assert_eq!(result.len(), 5);
-            }
-
-            #[test(tokio::test)]
-            async fn test_commodities() {
-                let query = setup().await;
-                let result = query.commodities().await.unwrap();
-                assert_eq!(result.len(), 6);
-            }
-
-            #[test(tokio::test)]
-            async fn test_currencies() {
-                let query = setup().await;
-                let result = query.currencies().await.unwrap();
-                assert_eq!(result.len(), 4);
-            }
-        }
-        mod account_q {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = AccountQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 20);
-            }
-
-            #[test(tokio::test)]
-            async fn test_guid() {
-                let query = setup().await;
-                let result = AccountQ::guid(query, "fcd795021c976ba75621ec39e75f6214")
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(result.guid, "fcd795021c976ba75621ec39e75f6214");
-            }
-
-            #[test(tokio::test)]
-            async fn test_commodity_guid() {
-                let query = setup().await;
-                let result = AccountQ::commodity(query, "EUR").await.unwrap();
-                assert!(
-                    result
-                        .iter()
-                        .map(|x| &x.guid)
-                        .any(|guid| guid == "fcd795021c976ba75621ec39e75f6214"),
-                    "result does not contains fcd795021c976ba75621ec39e75f6214"
-                );
-            }
-
-            #[test(tokio::test)]
-            async fn test_parent_guid() {
-                let query = setup().await;
-                let result = AccountQ::parent(query, "fcd795021c976ba75621ec39e75f6214")
-                    .await
-                    .unwrap();
-                assert!(
-                    result
-                        .iter()
-                        .map(|x| &x.guid)
-                        .any(|guid| guid == "3bc319753945b6dba3e1928abed49e35"),
-                    "result does not contains 3bc319753945b6dba3e1928abed49e35"
-                );
-            }
-
-            #[test(tokio::test)]
-            async fn test_name() {
-                let query = setup().await;
-                let result = AccountQ::name(query, "Asset").await.unwrap();
-                assert_eq!(result[0].guid, "fcd795021c976ba75621ec39e75f6214");
-            }
-
-            #[test(tokio::test)]
-            async fn test_contains_name_ignore_case() {
-                let query = setup().await;
-                let result = AccountQ::contains_name_ignore_case(query, "aS")
-                    .await
-                    .unwrap();
-                assert_eq!(result.len(), 3);
-            }
-        }
-        mod commodity_q {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = CommodityQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 6);
-            }
-
-            #[test(tokio::test)]
-            async fn test_guid() {
-                let query = setup().await;
-                let result = CommodityQ::guid(query, "FOO").await.unwrap().unwrap();
-                assert_eq!(result.fullname.as_ref().unwrap(), "Foo Inc");
-            }
-
-            #[test(tokio::test)]
-            async fn test_namespace() {
-                let query = setup().await;
-                let result = CommodityQ::namespace(query, "CURRENCY").await.unwrap();
-                assert_eq!(result.len(), 4);
-            }
-        }
-        mod price_q {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = PriceQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 5);
-            }
-
-            #[test(tokio::test)]
-            async fn test_guid() {
-                let query = setup().await;
-                let result = PriceQ::guid(query, "0d6684f44fb018e882de76094ed9c433")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.value(), 1.5);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.value(), Decimal::new(15, 1));
-            }
-
-            #[test(tokio::test)]
-            async fn test_commodity_guid() {
-                let query = setup().await;
-                let result = PriceQ::commodity(query, "ADF").await.unwrap();
-
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result[0].value(), 1.5);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result[0].value(), Decimal::new(15, 1));
-            }
-
-            #[test(tokio::test)]
-            async fn test_currency_guid() {
-                let query = setup().await;
-                let result: Vec<_> = PriceQ::currency(query, "AED")
-                    .await
-                    .unwrap()
-                    .into_iter()
-                    .filter(|p| p.commodity_guid == "ADF")
-                    .collect();
-
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result[0].value(), 1.5);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result[0].value(), Decimal::new(15, 1));
-            }
-
-            #[test(tokio::test)]
-            async fn test_commodity_or_currency_guid() {
-                let query = setup().await;
-                let result = PriceQ::commodity_or_currency(query, "AED").await.unwrap();
-                assert_eq!(result.len(), 4);
-            }
-        }
-        mod split_q {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = SplitQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 25);
-            }
-
-            #[test(tokio::test)]
-            async fn test_guid() {
-                let query = setup().await;
-                let result = SplitQ::guid(query, "de832fe97e37811a7fff7e28b3a43425")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.value(), 150.0);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.value(), Decimal::new(150, 0));
-            }
-
-            #[test(tokio::test)]
-            async fn test_account_guid() {
-                let query = setup().await;
-                let result = SplitQ::account(query, "93fc043c3062aaa1297b30e543d2cd0d")
-                    .await
-                    .unwrap();
-                assert_eq!(result.len(), 3);
-            }
-
-            #[test(tokio::test)]
-            async fn test_tx_guid() {
-                let query = setup().await;
-                let result = SplitQ::transaction(query, "6c8876003c4a6026e38e3afb67d6f2b1")
-                    .await
-                    .unwrap();
-                assert_eq!(result.len(), 2);
-            }
-        }
-        mod transaction_q {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_all() {
-                let query = setup().await;
-                let result = TransactionQ::all(query).await.unwrap();
-                assert_eq!(result.len(), 11);
-            }
-
-            #[test(tokio::test)]
-            async fn test_by_guid() {
-                let query = setup().await;
-                let result = TransactionQ::guid(query, "6c8876003c4a6026e38e3afb67d6f2b1")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(
-                    result.post_date,
-                    NaiveDateTime::parse_from_str("2014-12-24 10:59:00", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-
-                assert_eq!(
-                    result.enter_date,
-                    NaiveDateTime::parse_from_str("2014-12-25 10:08:15", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-            }
-
-            #[test(tokio::test)]
-            async fn test_currency_guid() {
-                let query = setup().await;
-                let result = TransactionQ::currency(query, "EUR").await.unwrap();
-
-                assert_eq!(result.len(), 11);
-            }
-        }
-        mod account_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = AccountQ::guid(query, "fcd795021c976ba75621ec39e75f6214")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(result.guid(), "fcd795021c976ba75621ec39e75f6214");
-                assert_eq!(result.name(), "Asset");
-                assert_eq!(result.account_type(), "ASSET");
-                assert_eq!(result.commodity_guid(), "EUR");
-                assert_eq!(result.commodity_scu(), 100);
-                assert!(!result.non_std_scu());
-                assert_eq!(result.parent_guid(), "00622dda21937b29e494179de5013f82");
-                assert_eq!(result.code(), "");
-                assert_eq!(result.description(), "");
-                assert!(!result.hidden());
-                assert!(result.placeholder());
-            }
-        }
-        mod commodity_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = CommodityQ::guid(query, "EUR").await.unwrap().unwrap();
-
-                assert_eq!(result.guid(), "EUR");
-                assert_eq!(result.namespace(), "CURRENCY");
-                assert_eq!(result.mnemonic(), "EUR");
-                assert_eq!(result.fullname(), "");
-                assert_eq!(result.cusip(), "");
-                assert_eq!(result.fraction(), 100);
-                assert!(result.quote_flag());
-                assert_eq!(result.quote_source(), "currency");
-                assert_eq!(result.quote_tz(), "");
-            }
-        }
-        mod price_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = PriceQ::guid(query, "0d6684f44fb018e882de76094ed9c433")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(result.guid(), "0d6684f44fb018e882de76094ed9c433");
-                assert_eq!(result.commodity_guid(), "ADF");
-                assert_eq!(result.currency_guid(), "AED");
-                assert_eq!(
-                    result.datetime(),
-                    NaiveDateTime::parse_from_str("2018-02-20 23:00:00", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-                assert_eq!(result.source(), "user:price-editor");
-                assert_eq!(result.r#type(), "unknown");
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.value(), 1.5);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.value(), Decimal::new(15, 1));
-            }
-        }
-        mod split_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = SplitQ::guid(query, "de832fe97e37811a7fff7e28b3a43425")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(result.guid(), "de832fe97e37811a7fff7e28b3a43425");
-                assert_eq!(result.tx_guid(), "6c8876003c4a6026e38e3afb67d6f2b1");
-                assert_eq!(result.account_guid(), "93fc043c3062aaa1297b30e543d2cd0d");
-                assert_eq!(result.memo(), "");
-                assert_eq!(result.action(), "");
-                assert!(!result.reconcile_state());
-                assert_eq!(result.reconcile_datetime(), None);
-                assert_eq!(result.lot_guid(), "");
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.value(), 150.0);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.value(), Decimal::new(150, 0));
-                #[cfg(not(feature = "decimal"))]
-                assert_approx_eq!(f64, result.quantity(), 150.0);
-                #[cfg(feature = "decimal")]
-                assert_eq!(result.quantity(), Decimal::new(150, 0));
-            }
-        }
-        mod transaction_t {
-            use test_log::test;
-
-            use super::*;
-
-            #[test(tokio::test)]
-            async fn test_trait_fn() {
-                let query = setup().await;
-                let result = TransactionQ::guid(query, "6c8876003c4a6026e38e3afb67d6f2b1")
-                    .await
-                    .unwrap()
-                    .unwrap();
-
-                assert_eq!(result.guid(), "6c8876003c4a6026e38e3afb67d6f2b1");
-                assert_eq!(result.currency_guid(), "EUR");
-                assert_eq!(result.num(), "");
-                assert_eq!(
-                    result.post_datetime(),
-                    NaiveDateTime::parse_from_str("2014-12-24 10:59:00", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-                assert_eq!(
-                    result.enter_datetime(),
-                    NaiveDateTime::parse_from_str("2014-12-25 10:08:15", "%Y-%m-%d %H:%M:%S")
-                        .unwrap()
-                );
-                assert_eq!(result.description(), "income 1");
-            }
-        }
+        let currencies = CommodityQ::namespace(&q, "CURRENCY").await.unwrap();
+        assert_eq!(currencies.len(), 4);
     }
+
+    async fn price_q<Q: Query>(q: Q, f: &Fixture) {
+        assert_eq!(PriceQ::all(&q).await.unwrap().len(), 5);
+
+        let price = PriceQ::guid(&q, PRICE).await.unwrap().unwrap();
+        assert_num(price.value(), "1.5");
+
+        let by_commodity = PriceQ::commodity(&q, f.adf).await.unwrap();
+        assert_eq!(
+            by_commodity
+                .iter()
+                .map(|r| r.guid.as_str())
+                .collect::<Vec<_>>(),
+            [PRICE]
+        );
+
+        let by_currency = PriceQ::currency(&q, f.aed).await.unwrap();
+        assert!(
+            by_currency
+                .iter()
+                .map(|r| r.guid.as_str())
+                .collect::<Vec<_>>()
+                .contains(&PRICE)
+        );
+
+        let either = PriceQ::commodity_or_currency(&q, f.aed).await.unwrap();
+        assert_eq!(either.len(), 4);
+    }
+
+    async fn split_q<Q: Query>(q: Q, _: &Fixture) {
+        assert_eq!(SplitQ::all(&q).await.unwrap().len(), 25);
+
+        let split = SplitQ::guid(&q, SPLIT).await.unwrap().unwrap();
+        assert_num(split.value(), "150");
+
+        assert_eq!(SplitQ::account(&q, CASH).await.unwrap().len(), 3);
+        assert_eq!(SplitQ::transaction(&q, TRANSACTION).await.unwrap().len(), 2);
+    }
+
+    async fn transaction_q<Q: Query>(q: Q, f: &Fixture) {
+        assert_eq!(TransactionQ::all(&q).await.unwrap().len(), 11);
+
+        let tx = TransactionQ::guid(&q, TRANSACTION).await.unwrap().unwrap();
+        assert_eq!(tx.guid, TRANSACTION);
+
+        assert_eq!(TransactionQ::currency(&q, f.eur).await.unwrap().len(), 11);
+    }
+
+    async fn account_t<Q: Query>(q: Q, f: &Fixture) {
+        let a = AccountQ::guid(&q, ASSET).await.unwrap().unwrap();
+
+        assert_eq!(a.guid, ASSET);
+        assert_eq!(a.name, "Asset");
+        assert_eq!(a.account_type, "ASSET");
+        assert_eq!(a.commodity_guid, f.eur);
+        assert_eq!(a.commodity_scu, 100);
+        assert!(!a.non_std_scu);
+        assert_eq!(a.parent_guid, ROOT);
+        assert_eq!(a.code, "");
+        assert_eq!(a.description, "");
+        assert!(!a.hidden);
+        assert!(a.placeholder);
+    }
+
+    async fn commodity_t<Q: Query>(q: Q, f: &Fixture) {
+        let c = CommodityQ::guid(&q, f.eur).await.unwrap().unwrap();
+
+        assert_eq!(c.guid, f.eur);
+        assert_eq!(c.namespace, "CURRENCY");
+        assert_eq!(c.mnemonic, "EUR");
+        assert_eq!(c.fullname, f.eur_fullname);
+        assert_eq!(c.cusip, f.eur_cusip);
+        assert_eq!(c.fraction, 100);
+        assert!(c.quote_flag);
+        assert_eq!(c.quote_source, "currency");
+        assert_eq!(c.quote_tz, "");
+    }
+
+    async fn price_t<Q: Query>(q: Q, f: &Fixture) {
+        let p = PriceQ::guid(&q, PRICE).await.unwrap().unwrap();
+
+        assert_eq!(p.guid, PRICE);
+        assert_eq!(p.commodity_guid, f.adf);
+        assert_eq!(p.currency_guid, f.aed);
+        assert_eq!(p.date, datetime("2018-02-20 23:00:00"));
+        assert_eq!(p.source, "user:price-editor");
+        assert_eq!(p.r#type, "unknown");
+        assert_num(p.value(), "1.5");
+    }
+
+    async fn split_t<Q: Query>(q: Q, _: &Fixture) {
+        let s = SplitQ::guid(&q, SPLIT).await.unwrap().unwrap();
+
+        assert_eq!(s.guid, SPLIT);
+        assert_eq!(s.tx_guid, TRANSACTION);
+        assert_eq!(s.account_guid, CASH);
+        assert_eq!(s.memo, "");
+        assert_eq!(s.action, "");
+        assert_eq!(s.reconcile_state, ReconcileState::NotReconciled);
+        assert_eq!(s.lot_guid, "");
+        assert_num(s.value(), "150");
+        assert_num(s.quantity(), "150");
+    }
+
+    /// `latest` is each pair's newest price(s): the same rows a full scan finds.
+    async fn latest_prices<Q: Query>(q: Q, _: &Fixture) {
+        let all = PriceQ::all(&q).await.unwrap();
+        let mut expected: Vec<String> = all
+            .iter()
+            .filter(|p| {
+                all.iter()
+                    .filter(|o| {
+                        (&o.commodity_guid, &o.currency_guid)
+                            == (&p.commodity_guid, &p.currency_guid)
+                    })
+                    .all(|o| o.date <= p.date)
+            })
+            .map(|p| p.guid.clone())
+            .collect();
+        let mut latest: Vec<String> = PriceQ::latest(&q)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|p| p.guid)
+            .collect();
+        expected.sort();
+        latest.sort();
+
+        assert_ne!(latest, [] as [String; 0]);
+        assert_eq!(latest, expected);
+    }
+
+    /// The backend-side totals agree with adding up the splits one by one.
+    async fn quantity_sums<Q: Query>(q: Q, _: &Fixture) {
+        for account in AccountQ::all(&q).await.unwrap() {
+            let splits = SplitQ::account(&q, &account.guid).await.unwrap();
+            let sums = SplitQ::quantity_sums(&q, &account.guid).await.unwrap();
+
+            let by_split: Decimal = splits.iter().map(SplitRow::quantity).sum();
+            let by_sum: Decimal = sums.iter().map(QuantitySumRow::total).sum();
+            assert_num(by_sum, &by_split.to_string());
+            assert_eq!(sums.is_empty(), splits.is_empty(), "{}", account.name);
+        }
+
+        let cash = SplitQ::quantity_sums(&q, CASH).await.unwrap();
+        assert_eq!(cash.len(), 1);
+        assert_num(cash[0].total(), "220");
+
+        assert_eq!(
+            SplitQ::quantity_sums(&q, "no such account").await.unwrap(),
+            [] as [row::QuantitySumRow; 0]
+        );
+    }
+
+    async fn transaction_t<Q: Query>(q: Q, f: &Fixture) {
+        let t = TransactionQ::guid(&q, TRANSACTION).await.unwrap().unwrap();
+
+        assert_eq!(t.guid, TRANSACTION);
+        assert_eq!(t.currency_guid, f.eur);
+        assert_eq!(t.num, "");
+        assert_eq!(t.post_date, datetime("2014-12-24 10:59:00"));
+        assert_eq!(t.enter_date, datetime("2014-12-25 10:08:15"));
+        assert_eq!(t.description, "income 1");
+    }
+
+    backend_tests!(
+        query,
+        account_q,
+        commodity_q,
+        price_q,
+        split_q,
+        transaction_q,
+        account_t,
+        commodity_t,
+        price_t,
+        split_t,
+        quantity_sums,
+        latest_prices,
+        transaction_t,
+    );
 }

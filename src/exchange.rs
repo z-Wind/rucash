@@ -1,1066 +1,416 @@
+//! Exchange rates between commodities, derived from the book's price table.
+//!
+//! Every price `1 commodity = value currency` becomes two directed edges
+//! (`commodity -> currency` with `value`, and the reverse with `1 / value`).
+//! Converting between two commodities means picking a path through that graph:
+//!
+//! 1. prefer the path whose *oldest* price is the most recent (freshest data);
+//! 2. among those, prefer the path with the fewest conversions;
+//! 3. multiply the rates along the chosen path, giving up (`None`) on overflow.
+
 use chrono::NaiveDateTime;
-#[cfg(not(feature = "decimal"))]
-use num_traits::Zero;
-use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap, HashSet};
-use std::sync::Arc;
+use rust_decimal::Decimal;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use tracing::instrument;
 
 use crate::error::Error;
-use crate::model::{Commodity, Price};
 use crate::query::{CommodityQ, PriceQ, Query};
 
-/// Adjacency list representing the exchange graph.
-/// The structure is: Map<From, Map<To, (Rate, Timestamp)>>
-type Graph = HashMap<String, HashMap<String, (crate::Num, NaiveDateTime)>>;
+/// `Some(rate)` if it is a usable rate, i.e. strictly positive.
+fn usable(rate: Decimal) -> Option<Decimal> {
+    (rate > Decimal::ZERO).then_some(rate)
+}
 
-/// The `Exchange` struct manages currency conversions by maintaining a
-/// directed graph of commodity prices and their historical timestamps.
+/// The parts of a price that the exchange graph needs.
+#[derive(Debug, Clone)]
+struct PriceRecord {
+    guid: String,
+    commodity_guid: String,
+    currency_guid: String,
+    value: Decimal,
+    date: NaiveDateTime,
+}
+
+/// One directed edge: `1 from = rate to`, as quoted on `date`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Quote {
+    rate: Decimal,
+    date: NaiveDateTime,
+}
+
+/// `from GUID -> (to GUID -> latest quote)`.
+///
+/// Keyed by GUID because a mnemonic is only unique within its namespace.
+/// The inner `BTreeMap` makes neighbour order, and therefore the chosen path
+/// among equally good ones, deterministic.
+type Graph = HashMap<String, BTreeMap<String, Quote>>;
+
 #[derive(Debug, Clone)]
 pub(crate) struct Exchange {
     graph: Graph,
 }
 
 impl Exchange {
-    /// Creates a new `Exchange` instance by fetching data from the provided query provider.
+    /// Loads the latest price of every commodity pair and builds the exchange graph.
+    ///
+    /// Fails with [`Error::GuidNotFound`] if a price refers to a commodity
+    /// that does not exist.
     #[instrument(skip(query))]
-    pub(crate) async fn new<Q>(query: Arc<Q>) -> Result<Self, Error>
+    pub(crate) async fn new<Q>(query: &Q) -> Result<Self, Error>
     where
         Q: Query,
     {
-        tracing::debug!("creating new exchange instance");
-        let graph = Self::new_graph(query.clone())
-            .await
-            .inspect_err(|e| tracing::error!("failed to create exchange graph: {e}"))?;
-        tracing::info!(nodes = graph.len(), "exchange graph created successfully");
-        Ok(Self { graph })
-    }
-
-    /// Internal logic to build the exchange graph from scratch.
-    /// It fetches all prices and commodities to establish conversion edges.
-    #[instrument(skip(query))]
-    async fn new_graph<Q>(query: Arc<Q>) -> Result<Graph, Error>
-    where
-        Q: Query,
-    {
-        /// Helper function to update or insert an edge in the graph.
-        /// It only updates the edge if the new price entry has a more recent timestamp.
-        fn upsert_edge(
-            graph: &mut Graph,
-            from: &str,
-            to: &str,
-            rate: crate::Num,
-            date: NaiveDateTime,
-        ) {
-            graph
-                .entry(from.to_string())
-                .or_default()
-                .entry(to.to_string())
-                .and_modify(|e| {
-                    if e.1 < date {
-                        tracing::debug!(
-                            from = from,
-                            to = to,
-                            old_date = %e.1,
-                            new_date = %date,
-                            old_rate = ?e.0,
-                            new_rate = ?rate,
-                            "updating edge to newer entry"
-                        );
-                        *e = (rate, date);
-                    }
-                })
-                .or_insert((rate, date));
-        }
-
-        tracing::debug!("building exchange graph from prices and commodities");
-
-        // Fetch all prices and convert them into the internal model
-        let prices: Vec<Price<Q>> = PriceQ::all(&*query)
-            .await
-            .inspect_err(|e| tracing::error!("failed to fetch prices: {e}"))?
-            .into_iter()
-            .map(|x| Price::from_with_query(&x, query.clone()))
-            .collect();
-        tracing::debug!(price_count = prices.len(), "prices loaded");
-
-        // Create a lookup map for commodity GUIDs to their mnemonics (e.g., "USD", "BTC")
-        let commodities_map: HashMap<String, String> = CommodityQ::all(&*query)
+        let commodities: HashSet<String> = CommodityQ::all(query)
             .await
             .inspect_err(|e| tracing::error!("failed to fetch commodities: {e}"))?
             .into_iter()
-            .map(|x| {
-                let c = Commodity::from_with_query(&x, query.clone());
-                (c.guid.clone(), c.mnemonic.clone())
-            })
+            .map(|c| c.guid)
             .collect();
-        tracing::debug!(
-            commodity_count = commodities_map.len(),
-            "commodities loaded"
-        );
 
-        let mut graph: Graph = HashMap::new();
-
-        for p in prices {
-            let commodity =
-                commodities_map
-                    .get(&p.commodity_guid)
-                    .ok_or_else(|| Error::GuidNotFound {
-                        model: "Commodity".to_string(),
-                        guid: p.commodity_guid.clone(),
-                    })?;
-            let currency =
-                commodities_map
-                    .get(&p.currency_guid)
-                    .ok_or_else(|| Error::GuidNotFound {
-                        model: "Commodity".to_string(),
-                        guid: p.currency_guid.clone(),
-                    })?;
-
-            // Zero value prices are invalid for exchange calculations
-            if p.value.is_zero() {
-                tracing::warn!(
-                    datetime = %p.datetime,
-                    commodity = commodity,
-                    currency = currency,
-                    "ignoring price with zero value in exchange graph"
-                );
-                continue;
-            }
-
-            // Insert forward edge: commodity -> currency
-            upsert_edge(&mut graph, commodity, currency, p.value, p.datetime);
-
-            // Insert reverse edge: currency -> commodity (reciprocal rate)
-            upsert_edge(
-                &mut graph,
-                currency,
-                commodity,
-                num_traits::one::<crate::Num>() / p.value,
-                p.datetime,
-            );
-        }
-
-        tracing::info!(
-            graph_nodes = graph.len(),
-            total_edges = graph.values().map(HashMap::len).sum::<usize>(),
-            "exchange graph built successfully"
-        );
-        Ok(graph)
-    }
-
-    /// Calculates the exchange rate from one commodity to another.
-    ///
-    /// It uses a priority-search (Dijkstra-like) approach where it prioritizes
-    /// paths that contain the "freshest" data (most recent `oldest_edge_date`).
-    #[instrument(skip(self, commodity, currency), fields(
-        commodity = %commodity.mnemonic,
-        currency = %currency.mnemonic
-    ))]
-    pub(crate) fn calculate<Q>(
-        &self,
-        commodity: &Commodity<Q>,
-        currency: &Commodity<Q>,
-    ) -> Option<crate::Num>
-    where
-        Q: Query,
-    {
-        let commodity = &commodity.mnemonic;
-        let currency = &currency.mnemonic;
-
-        // Identity case: converting a commodity to itself
-        if commodity == currency {
-            tracing::debug!("same commodity and currency, returning 1.0");
-            return Some(num_traits::one());
-        }
-
-        tracing::debug!("searching for most reliable exchange path");
-
-        let mut visited: HashSet<String> = HashSet::new();
-        let mut heap: BinaryHeap<ExchangePath> = BinaryHeap::new();
-
-        // Seed the heap with the starting commodity
-        heap.push(ExchangePath {
-            node: commodity.clone(),
-            rate: num_traits::one(),
-            oldest_edge_date: chrono::NaiveDateTime::MAX,
-            hop_count: 0,
-        });
-
-        while let Some(ExchangePath {
-            node,
-            rate,
-            oldest_edge_date,
-            hop_count,
-        }) = heap.pop()
-        {
-            // Goal check
-            if &node == currency {
-                tracing::debug!(
-                    ?rate,
-                    oldest_edge_date = %oldest_edge_date,
-                    hop_count = hop_count,
-                    "found most reliable exchange path"
-                );
-                return Some(rate);
-            }
-
-            // Skip if already processed
-            if !visited.insert(node.clone()) {
-                continue;
-            }
-
-            // Explore neighbors
-            if let Some(neighbors) = self.graph.get(&node) {
-                for (next, (edge_rate, edge_date)) in neighbors {
-                    if !visited.contains(next) {
-                        heap.push(ExchangePath {
-                            node: next.clone(),
-                            rate: rate * edge_rate,
-                            oldest_edge_date: oldest_edge_date.min(*edge_date),
-                            hop_count: hop_count + 1,
+        let prices = PriceQ::latest(query)
+            .await
+            .inspect_err(|e| tracing::error!("failed to fetch latest prices: {e}"))?
+            .into_iter()
+            .map(|p| {
+                for guid in [&p.commodity_guid, &p.currency_guid] {
+                    if !commodities.contains(guid) {
+                        return Err(Error::GuidNotFound {
+                            model: "Commodity".to_string(),
+                            guid: guid.clone(),
                         });
                     }
                 }
+                Ok(PriceRecord {
+                    value: p.value(),
+                    guid: p.guid,
+                    commodity_guid: p.commodity_guid,
+                    currency_guid: p.currency_guid,
+                    date: p.date,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .inspect_err(|e| tracing::error!("invalid price: {e}"))?;
+
+        let exchange = Self::from_prices(prices);
+        tracing::info!(
+            commodities = commodities.len(),
+            nodes = exchange.graph.len(),
+            "exchange graph built"
+        );
+        Ok(exchange)
+    }
+
+    /// Builds the graph, keeping only the latest quote for each direction.
+    ///
+    /// Prices are applied oldest first, so later ones overwrite earlier ones;
+    /// prices with the same timestamp are ordered by GUID, so the result does
+    /// not depend on the order rows were returned in.
+    fn from_prices(mut prices: Vec<PriceRecord>) -> Self {
+        prices.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.guid.cmp(&b.guid)));
+
+        let mut graph = Graph::new();
+        let mut add = |from: &str, to: &str, rate: Decimal, date: NaiveDateTime| {
+            graph
+                .entry(from.to_string())
+                .or_default()
+                .insert(to.to_string(), Quote { rate, date });
+        };
+
+        for p in prices {
+            let Some(inverse) = Decimal::ONE.checked_div(p.value).and_then(usable) else {
+                tracing::warn!(
+                    price = p.guid,
+                    value = ?p.value,
+                    "ignoring price that is not a usable exchange rate"
+                );
+                continue;
+            };
+            add(&p.commodity_guid, &p.currency_guid, p.value, p.date);
+            add(&p.currency_guid, &p.commodity_guid, inverse, p.date);
+        }
+
+        Self { graph }
+    }
+
+    /// Exchange rate from commodity `from` to commodity `to` (by guid):
+    /// `1 from = rate to`.
+    ///
+    /// Returns `None` if no conversion path exists or the rate overflows.
+    #[instrument(skip(self))]
+    pub(crate) fn rate(&self, from: &str, to: &str) -> Option<Decimal> {
+        if from == to {
+            return Some(Decimal::ONE);
+        }
+
+        let Some(oldest) = self.freshest_bottleneck(from, to) else {
+            tracing::warn!("no exchange path found");
+            return None;
+        };
+        let path = self.shortest_path(from, to, oldest)?;
+
+        let rate = path.windows(2).try_fold(Decimal::ONE, |acc, step| {
+            acc.checked_mul(self.graph[step[0]][step[1]].rate)
+                .and_then(usable)
+        });
+        if let Some(rate) = rate {
+            tracing::debug!(?rate, %oldest, hops = path.len() - 1, "exchange rate found");
+        } else {
+            tracing::warn!(hops = path.len() - 1, "exchange rate overflowed");
+        }
+        rate
+    }
+
+    fn quotes(&self, node: &str) -> impl Iterator<Item = (&String, &Quote)> {
+        self.graph.get(node).into_iter().flatten()
+    }
+
+    /// Step 1: over all paths `from -> to`, the latest possible date of the
+    /// oldest quote on the path (a widest-path / max-min Dijkstra).
+    fn freshest_bottleneck<'a>(&'a self, from: &'a str, to: &str) -> Option<NaiveDateTime> {
+        let mut best: HashMap<&str, NaiveDateTime> = HashMap::from([(from, NaiveDateTime::MAX)]);
+        let mut heap = BinaryHeap::from([(NaiveDateTime::MAX, from)]);
+
+        while let Some((date, node)) = heap.pop() {
+            if node == to {
+                return Some(date);
+            }
+            if best[node] > date {
+                continue; // stale entry, a fresher path to `node` was found later
+            }
+            for (next, quote) in self.quotes(node) {
+                let candidate = date.min(quote.date);
+                if best.get(next.as_str()).is_none_or(|&b| candidate > b) {
+                    best.insert(next, candidate);
+                    heap.push((candidate, next));
+                }
             }
         }
-
-        tracing::warn!("no exchange path found between commodities");
         None
     }
-}
 
-/// Represents a potential conversion path in the priority queue.
-#[derive(Debug, Clone)]
-struct ExchangePath {
-    node: String,
-    rate: crate::Num,
-    /// The bottleneck date: the timestamp of the oldest price used in this path.
-    oldest_edge_date: chrono::NaiveDateTime,
-    /// Number of conversions (steps) in the path.
-    hop_count: usize,
-}
+    /// Step 2: fewest-hop path `from -> to` using only quotes dated `>= oldest`,
+    /// returned as the list of nodes including both ends.
+    ///
+    /// Any such path has the same bottleneck as step 1 found, so together the
+    /// two steps pick freshest first, then shortest.
+    fn shortest_path<'a>(
+        &'a self,
+        from: &'a str,
+        to: &str,
+        oldest: NaiveDateTime,
+    ) -> Option<Vec<&'a str>> {
+        let mut parent: HashMap<&str, &str> = HashMap::new();
+        let mut queue = VecDeque::from([from]);
 
-/// Custom ordering for the priority queue:
-/// 1. Prefer paths where the `oldest_edge_date` is later (more recent data).
-/// 2. If dates are equal, prefer paths with fewer hops (shorter distance).
-impl Ord for ExchangePath {
-    fn cmp(&self, other: &Self) -> Ordering {
-        match self.oldest_edge_date.cmp(&other.oldest_edge_date) {
-            Ordering::Equal => other.hop_count.cmp(&self.hop_count),
-            ord => ord,
+        while let Some(node) = queue.pop_front() {
+            if node == to {
+                let mut path = vec![node];
+                while let Some(&prev) = parent.get(path[path.len() - 1]) {
+                    path.push(prev);
+                }
+                path.reverse();
+                return Some(path);
+            }
+            for (next, quote) in self.quotes(node) {
+                if quote.date >= oldest && next != from && !parent.contains_key(next.as_str()) {
+                    parent.insert(next, node);
+                    queue.push_back(next);
+                }
+            }
         }
-    }
-}
-
-impl PartialOrd for ExchangePath {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Eq for ExchangePath {}
-
-impl PartialEq for ExchangePath {
-    fn eq(&self, other: &Self) -> bool {
-        self.node == other.node
-            && self.rate == other.rate
-            && self.oldest_edge_date == other.oldest_edge_date
-            && self.hop_count == other.hop_count
+        None
     }
 }
 
 #[cfg(test)]
 mod tests {
-    #[cfg(not(feature = "decimal"))]
-    use float_cmp::assert_approx_eq;
-    #[cfg(feature = "decimal")]
-    use rust_decimal::Decimal;
-
     use crate::Book;
+    use crate::test_support::{Fixture, backend_tests};
 
     use super::*;
 
-    #[cfg(feature = "sqlite")]
-    mod sqlite {
-        use pretty_assertions::assert_eq;
-        use test_log::test;
-
-        use crate::SQLiteQuery;
+    mod graph {
+        use chrono::{Days, NaiveDate};
 
         use super::*;
 
-        #[allow(clippy::unused_async)]
-        async fn setup() -> SQLiteQuery {
-            let uri: &str = &format!(
-                "{}/tests/db/sqlite/complex_sample.gnucash",
-                env!("CARGO_MANIFEST_DIR")
-            );
-
-            tracing::info!("work_dir: {:?}", std::env::current_dir());
-            SQLiteQuery::new(uri).unwrap()
+        fn n(x: i32) -> Decimal {
+            Decimal::from(x)
         }
 
-        #[test(tokio::test)]
-        #[allow(clippy::too_many_lines)]
-        async fn test_exchange() {
-            let query = setup().await;
-            let book = Book::new(query.clone()).await.unwrap();
-            let query = Arc::new(query);
-            let exchange = Exchange::new(query.clone()).await.unwrap();
+        fn day(d: u32) -> NaiveDateTime {
+            NaiveDate::from_ymd_opt(2024, 1, 1)
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap()
+                + Days::new(u64::from(d))
+        }
 
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "ADF")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            assert_eq!(from.mnemonic, "ADF");
-            assert_eq!(to.mnemonic, "AED");
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.5, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(15, 1), exchange.calculate(&from, &to).unwrap());
+        /// `(commodity, currency, value, day)`; GUIDs are assigned in order.
+        fn exchange(prices: &[(&str, &str, Decimal, u32)]) -> Exchange {
+            Exchange::from_prices(
+                prices
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &(from, to, value, d))| PriceRecord {
+                        guid: format!("{i:04}"),
+                        commodity_guid: from.to_string(),
+                        currency_guid: to.to_string(),
+                        value,
+                        date: day(d),
+                    })
+                    .collect(),
+            )
+        }
 
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(10, 1), exchange.calculate(&from, &to).unwrap());
+        #[test]
+        fn freshest_bottleneck_wins() {
+            // S-X directly is stale (day 5); S-A-B-C-X is fresh (day 10)
+            let ex = exchange(&[
+                ("S", "A", n(2), 10),
+                ("A", "B", n(1), 10),
+                ("B", "C", n(1), 10),
+                ("C", "X", n(1), 10),
+                ("S", "X", n(1), 5),
+            ]);
+            assert_eq!(ex.rate("S", "X"), Some(n(2)));
+        }
 
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.9, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(9, 1), exchange.calculate(&from, &to).unwrap());
+        #[test]
+        fn equal_bottleneck_prefers_fewer_hops() {
+            // Both S->T paths are bottlenecked by X-T (day 1), so the 2-hop
+            // path S-X-T must win over the 5-hop path through A, B, C.
+            let ex = exchange(&[
+                ("S", "A", n(2), 10),
+                ("A", "B", n(1), 10),
+                ("B", "C", n(1), 10),
+                ("C", "X", n(1), 10),
+                ("S", "X", n(1), 5),
+                ("X", "T", n(3), 1),
+            ]);
+            assert_eq!(ex.rate("S", "T"), Some(n(3)));
+        }
 
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "USD")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0 / 1.4, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                Decimal::new(10, 1) / Decimal::new(14, 1),
-                exchange.calculate(&from, &to).unwrap()
-            );
+        #[test]
+        fn reverse_edge_uses_reciprocal() {
+            let ex = exchange(&[("S", "A", n(4), 1)]);
+            assert_eq!(ex.rate("A", "S"), Some(n(1) / n(4)));
+        }
 
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.9, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(9, 1), exchange.calculate(&from, &to).unwrap());
+        #[test]
+        fn identity_and_unreachable() {
+            let ex = exchange(&[("S", "A", n(2), 1), ("B", "C", n(2), 1)]);
+            assert_eq!(ex.rate("S", "S"), Some(n(1)));
+            assert_eq!(ex.rate("Z", "Z"), Some(n(1)));
+            assert_eq!(ex.rate("S", "C"), None);
+            assert_eq!(ex.rate("S", "Z"), None);
+        }
 
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "USD")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(
-                f64,
-                7.0 / 5.0 * 10.0 / 9.0,
-                exchange.calculate(&from, &to).unwrap()
-            );
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                (Decimal::new(7, 0) / Decimal::new(5, 0))
-                    * (Decimal::new(10, 0) / Decimal::new(9, 0)),
-                exchange.calculate(&from, &to).unwrap()
-            );
+        #[test]
+        fn newest_price_wins_regardless_of_input_order() {
+            let ex = exchange(&[
+                ("S", "A", n(2), 1),
+                ("S", "A", n(4), 3),
+                ("S", "A", n(8), 2),
+            ]);
+            assert_eq!(ex.rate("S", "A"), Some(n(4)));
 
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.81, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(81, 2), exchange.calculate(&from, &to).unwrap());
+            // A newer quote in the opposite direction replaces the old one too
+            let ex = exchange(&[("S", "A", n(2), 1), ("A", "S", n(8), 2)]);
+            assert_eq!(ex.rate("S", "A"), Some(n(1) / n(8)));
+        }
 
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0 / 0.81, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                Decimal::new(10, 1) / Decimal::new(81, 2),
-                exchange.calculate(&from, &to).unwrap()
-            );
+        #[test]
+        fn same_timestamp_is_deterministic() {
+            // Same day: the price with the greater GUID ("0001") wins,
+            // whichever order the rows arrive in.
+            let a = exchange(&[("S", "A", n(2), 1), ("S", "A", n(3), 1)]);
+            assert_eq!(a.rate("S", "A"), Some(n(3)));
+            let b = exchange(&[("S", "A", n(3), 1), ("S", "A", n(2), 1)]);
+            assert_eq!(b.rate("S", "A"), Some(n(2)));
+        }
+
+        #[test]
+        fn invalid_prices_are_ignored() {
+            let ex = exchange(&[("S", "A", n(0), 1), ("S", "B", n(-2), 1)]);
+            assert_eq!(ex.rate("S", "A"), None);
+            assert_eq!(ex.rate("B", "S"), None);
+        }
+
+        /// A chain `N0 -> N1 -> ... -> N{len}` where every step multiplies by 1e9,
+        /// enough to overflow `Decimal` (~7.9e28).
+        fn overflowing_chain(len: u32) -> Vec<(String, String, Decimal, u32)> {
+            (0..len)
+                .map(|i| (format!("N{i}"), format!("N{}", i + 1), n(1_000_000_000), 1))
+                .collect()
+        }
+
+        #[test]
+        fn overflow_returns_none() {
+            let chain = overflowing_chain(40);
+            let prices: Vec<_> = chain
+                .iter()
+                .map(|(a, b, v, d)| (a.as_str(), b.as_str(), *v, *d))
+                .collect();
+            let ex = exchange(&prices);
+
+            assert_eq!(ex.rate("N0", "N1"), Some(n(1_000_000_000)));
+            assert_eq!(ex.rate("N0", "N40"), None);
+            assert_eq!(ex.rate("N40", "N0"), None); // underflow to zero
+        }
+
+        #[test]
+        fn overflow_on_unused_branch_is_harmless() {
+            // N0 also has a huge branch; only the chosen path is multiplied.
+            let chain = overflowing_chain(40);
+            let mut prices: Vec<_> = chain
+                .iter()
+                .map(|(a, b, v, d)| (a.as_str(), b.as_str(), *v, *d))
+                .collect();
+            prices.push(("N0", "T", n(2), 1));
+            let ex = exchange(&prices);
+
+            assert_eq!(ex.rate("N0", "T"), Some(n(2)));
         }
     }
 
-    #[cfg(feature = "mysql")]
-    mod mysql {
-        use pretty_assertions::assert_eq;
-        use test_log::test;
-
-        use crate::MySQLQuery;
-
-        use super::*;
-
-        async fn setup() -> MySQLQuery {
-            let uri: &str = "mysql://user:secret@localhost/complex_sample.gnucash";
-            MySQLQuery::new(uri)
-                .await
-                .unwrap_or_else(|e| panic!("{e} uri:{uri:?}"))
-        }
-
-        #[test(tokio::test)]
-        #[allow(clippy::too_many_lines)]
-        async fn test_exchange() {
-            let query = setup().await;
-            let book = Book::new(query.clone()).await.unwrap();
-            let query = Arc::new(query);
-            let exchange = Exchange::new(query.clone()).await.unwrap();
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "ADF")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            assert_eq!(from.mnemonic, "ADF");
-            assert_eq!(to.mnemonic, "AED");
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.5, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(15, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(10, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.9, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(9, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "USD")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0 / 1.4, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                Decimal::new(10, 1) / Decimal::new(14, 1),
-                exchange.calculate(&from, &to).unwrap()
-            );
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.9, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(9, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "USD")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(
-                f64,
-                7.0 / 5.0 * 10.0 / 9.0,
-                exchange.calculate(&from, &to).unwrap()
-            );
-            #[cfg(feature = "decimal")]
-            assert_eq!(
+    /// Expected rates in `complex_sample.gnucash`, shared by every backend.
+    fn expected_rates() -> Vec<(&'static str, &'static str, Decimal)> {
+        vec![
+            ("ADF", "AED", Decimal::new(15, 1)),
+            ("FOO", "FOO", Decimal::new(10, 1)),
+            ("FOO", "AED", Decimal::new(9, 1)),
+            ("EUR", "USD", Decimal::new(10, 1) / Decimal::new(14, 1)),
+            ("AED", "EUR", Decimal::new(9, 1)),
+            (
+                "USD",
+                "AED",
                 (Decimal::new(7, 0) / Decimal::new(5, 0))
                     * (Decimal::new(10, 0) / Decimal::new(9, 0)),
-                exchange.calculate(&from, &to).unwrap()
-            );
+            ),
+            ("FOO", "EUR", Decimal::new(81, 2)),
+            ("EUR", "FOO", Decimal::new(10, 1) / Decimal::new(81, 2)),
+        ]
+    }
 
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.81, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(81, 2), exchange.calculate(&from, &to).unwrap());
+    async fn complex_sample<Q: Query>(query: Q, _: &Fixture) {
+        let book = Book::new(query.clone()).await.unwrap();
+        let exchange = Exchange::new(&query).await.unwrap();
+        let commodities = book.commodities().await.unwrap();
+        let find = |mnemonic: &str| {
+            commodities
+                .iter()
+                .find(|c| c.mnemonic == mnemonic)
+                .unwrap_or_else(|| panic!("commodity {mnemonic} not found"))
+        };
 
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0 / 0.81, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                Decimal::new(10, 1) / Decimal::new(81, 2),
-                exchange.calculate(&from, &to).unwrap()
-            );
+        for (from, to, expected) in expected_rates() {
+            let rate = exchange
+                .rate(&find(from).guid, &find(to).guid)
+                .unwrap_or_else(|| panic!("no exchange rate {from} -> {to}"));
+            assert_eq!(expected, rate, "{from} -> {to}");
         }
     }
 
-    #[cfg(feature = "postgresql")]
-    mod postgresql {
-        use pretty_assertions::assert_eq;
-        use test_log::test;
-
-        use crate::PostgreSQLQuery;
-
-        use super::*;
-
-        async fn setup() -> PostgreSQLQuery {
-            let uri = "postgresql://user:secret@localhost:5432/complex_sample.gnucash";
-            PostgreSQLQuery::new(uri)
-                .await
-                .unwrap_or_else(|e| panic!("{e} uri:{uri:?}"))
-        }
-
-        #[test(tokio::test)]
-        #[allow(clippy::too_many_lines)]
-        async fn test_exchange() {
-            let query = setup().await;
-            let book = Book::new(query.clone()).await.unwrap();
-            let query = Arc::new(query);
-            let exchange = Exchange::new(query.clone()).await.unwrap();
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "ADF")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            assert_eq!(from.mnemonic, "ADF");
-            assert_eq!(to.mnemonic, "AED");
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.5, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(15, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(10, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.9, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(9, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "USD")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0 / 1.4, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                Decimal::new(10, 1) / Decimal::new(14, 1),
-                exchange.calculate(&from, &to).unwrap()
-            );
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.9, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(9, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "USD")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(
-                f64,
-                7.0 / 5.0 * 10.0 / 9.0,
-                exchange.calculate(&from, &to).unwrap()
-            );
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                (Decimal::new(7, 0) / Decimal::new(5, 0))
-                    * (Decimal::new(10, 0) / Decimal::new(9, 0)),
-                exchange.calculate(&from, &to).unwrap()
-            );
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.81, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(81, 2), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0 / 0.81, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                Decimal::new(10, 1) / Decimal::new(81, 2),
-                exchange.calculate(&from, &to).unwrap()
-            );
-        }
-    }
-
-    #[cfg(feature = "xml")]
-    mod xml {
-        use pretty_assertions::assert_eq;
-        use test_log::test;
-
-        use crate::XMLQuery;
-
-        use super::*;
-
-        fn setup() -> XMLQuery {
-            let path: &str = &format!(
-                "{}/tests/db/xml/complex_sample.gnucash",
-                env!("CARGO_MANIFEST_DIR")
-            );
-
-            tracing::info!("work_dir: {:?}", std::env::current_dir());
-            XMLQuery::new(path).unwrap()
-        }
-
-        #[test(tokio::test)]
-        #[allow(clippy::too_many_lines)]
-        async fn test_exchange() {
-            let query = setup();
-            let book = Book::new(query.clone()).await.unwrap();
-            let query = Arc::new(query);
-            let exchange = Exchange::new(query.clone()).await.unwrap();
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "ADF")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            assert_eq!(from.mnemonic, "ADF");
-            assert_eq!(to.mnemonic, "AED");
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.5, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(15, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(10, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.9, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(9, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "USD")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0 / 1.4, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                Decimal::new(10, 1) / Decimal::new(14, 1),
-                exchange.calculate(&from, &to).unwrap()
-            );
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.9, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(9, 1), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "USD")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "AED")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(
-                f64,
-                7.0 / 5.0 * 10.0 / 9.0,
-                exchange.calculate(&from, &to).unwrap()
-            );
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                (Decimal::new(7, 0) / Decimal::new(5, 0))
-                    * (Decimal::new(10, 0) / Decimal::new(9, 0)),
-                exchange.calculate(&from, &to).unwrap()
-            );
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 0.81, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(Decimal::new(81, 2), exchange.calculate(&from, &to).unwrap());
-
-            let from = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "EUR")
-                .unwrap();
-            let to = book
-                .commodities()
-                .await
-                .unwrap()
-                .into_iter()
-                .find(|c| c.mnemonic == "FOO")
-                .unwrap();
-            #[cfg(not(feature = "decimal"))]
-            assert_approx_eq!(f64, 1.0 / 0.81, exchange.calculate(&from, &to).unwrap());
-            #[cfg(feature = "decimal")]
-            assert_eq!(
-                Decimal::new(10, 1) / Decimal::new(81, 2),
-                exchange.calculate(&from, &to).unwrap()
-            );
-        }
-    }
+    backend_tests!(complex_sample);
 }

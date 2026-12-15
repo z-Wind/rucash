@@ -1,3 +1,4 @@
+use rucash::model::{Account, Commodity, Price, Split, Transaction};
 use rucash::{Book, MySQLQuery, PostgreSQLQuery, SQLiteQuery, XMLQuery};
 
 mod mysql;
@@ -40,10 +41,7 @@ mod consistency {
 
     #[test(tokio::test)]
     async fn accounts_consistency() {
-        fn cmp<QA: rucash::Query, QB: rucash::Query>(
-            a: &rucash::model::Account<QA>,
-            b: &rucash::model::Account<QB>,
-        ) -> bool {
+        fn cmp<QA: rucash::Query, QB: rucash::Query>(a: &Account<QA>, b: &Account<QB>) -> bool {
             tracing::debug!("a:{}\nb:{}\n\n", a.guid, b.guid);
             assert_eq!(a.guid, b.guid);
             assert_eq!(a.name, b.name);
@@ -89,10 +87,7 @@ mod consistency {
 
     #[test(tokio::test)]
     async fn splits_consistency() {
-        fn cmp<QA: rucash::Query, QB: rucash::Query>(
-            a: &rucash::model::Split<QA>,
-            b: &rucash::model::Split<QB>,
-        ) -> bool {
+        fn cmp<QA: rucash::Query, QB: rucash::Query>(a: &Split<QA>, b: &Split<QB>) -> bool {
             assert_eq!(a.guid, b.guid);
             assert_eq!(a.tx_guid, b.tx_guid);
             assert_eq!(a.account_guid, b.account_guid);
@@ -130,11 +125,11 @@ mod consistency {
     #[test(tokio::test)]
     async fn transactions_consistency() {
         fn cmp<QA: rucash::Query, QB: rucash::Query>(
-            a: &rucash::model::Transaction<QA>,
-            b: &rucash::model::Transaction<QB>,
+            a: &Transaction<QA>,
+            b: &Transaction<QB>,
         ) -> bool {
             assert_eq!(a.guid, b.guid);
-            // The GUID in the XML will be set to "USD" or similar
+            // XML identifies commodities by `namespace::mnemonic` (e.g. "CURRENCY::USD"), not a GUID
             // assert_eq!(a.currency_guid, b.currency_guid);
             assert_eq!(a.num, b.num);
             assert_eq!(a.post_datetime, b.post_datetime);
@@ -166,12 +161,9 @@ mod consistency {
 
     #[test(tokio::test)]
     async fn prices_consistency() {
-        fn cmp<QA: rucash::Query, QB: rucash::Query>(
-            a: &rucash::model::Price<QA>,
-            b: &rucash::model::Price<QB>,
-        ) -> bool {
+        fn cmp<QA: rucash::Query, QB: rucash::Query>(a: &Price<QA>, b: &Price<QB>) -> bool {
             assert_eq!(a.guid, b.guid);
-            // The GUID in the XML will be set to "USD" or similar
+            // XML identifies commodities by `namespace::mnemonic` (e.g. "CURRENCY::USD"), not a GUID
             // assert_eq!(a.commodity_guid, b.commodity_guid);
             // assert_eq!(a.currency_guid, b.currency_guid);
             assert_eq!(a.datetime, b.datetime);
@@ -204,12 +196,9 @@ mod consistency {
 
     #[test(tokio::test)]
     async fn commodities_consistency() {
-        fn cmp<QA: rucash::Query, QB: rucash::Query>(
-            a: &rucash::model::Commodity<QA>,
-            b: &rucash::model::Commodity<QB>,
-        ) -> bool {
+        fn cmp<QA: rucash::Query, QB: rucash::Query>(a: &Commodity<QA>, b: &Commodity<QB>) -> bool {
             tracing::info!("a:{}\nb:{}\n\n", a.guid, b.guid);
-            // The GUID in the XML will be set to "USD" or similar
+            // XML identifies commodities by `namespace::mnemonic` (e.g. "CURRENCY::USD"), not a GUID
             // assert_eq!(a.guid, b.guid);
             assert_eq!(a.namespace, b.namespace);
             assert_eq!(a.mnemonic, b.mnemonic);
@@ -247,7 +236,7 @@ mod consistency {
             &v_sqlite,
             &v_xml
                 .into_iter()
-                .filter(|x| x.guid != "template")
+                .filter(|x| x.namespace != "template")
                 .collect::<Vec<_>>(),
             cmp
         ),);
