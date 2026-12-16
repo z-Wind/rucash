@@ -2,7 +2,7 @@
 pub(crate) mod mysql;
 #[cfg(feature = "postgresql")]
 pub(crate) mod postgresql;
-pub(crate) mod row;
+pub mod row;
 #[cfg(feature = "sqlite")]
 pub(crate) mod sqlite;
 #[cfg(feature = "xml")]
@@ -11,14 +11,17 @@ pub(crate) mod xml;
 use std::future::Future;
 
 use crate::error::Error;
-use row::{AccountRow, CommodityRow, PriceRow, QuantitySumRow, SplitRow, TransactionRow};
+use row::{
+    AccountRow, CommodityRow, PriceFingerprint, PriceRow, QuantitySumRow, SplitRow, TransactionRow,
+};
 
 /// Keeps the accounts whose name contains `needle`, ignoring case (Unicode-aware).
 ///
 /// Every backend's `contains_name_ignore_case` goes through this, so they all
 /// agree on what matches; SQL `LIKE` would treat `%`/`_` in the input as
 /// wildcards and, in `SQLite`, only folds ASCII case.
-pub(crate) fn filter_name_contains_ignore_case(
+#[must_use]
+pub fn filter_name_contains_ignore_case(
     accounts: Vec<AccountRow>,
     needle: &str,
 ) -> Vec<AccountRow> {
@@ -30,6 +33,12 @@ pub(crate) fn filter_name_contains_ignore_case(
 }
 
 /// A read-only `GnuCash` book. Implemented by every backend.
+///
+/// To read a book from somewhere else, implement the five query traits below
+/// ([`AccountQ`], [`CommodityQ`], [`PriceQ`], [`SplitQ`], [`TransactionQ`]) on a
+/// `Clone + Send + Sync` type, using the rows in [`row`], and pass it to
+/// [`Book::new`](crate::Book::new). The provided backends are the reference
+/// for what each method must return.
 pub trait Query:
     Clone + Sync + Send + AccountQ + CommodityQ + PriceQ + SplitQ + TransactionQ
 {
@@ -69,6 +78,9 @@ pub trait PriceQ {
     /// they share that timestamp. A price table can hold a quote for every
     /// day, so this is what exchange rates are built from.
     fn latest(&self) -> impl Future<Output = Result<Vec<PriceRow>, Error>> + Send;
+    /// A summary of the whole price table that is cheap to compute (one
+    /// aggregate query), used to tell whether prices changed.
+    fn fingerprint(&self) -> impl Future<Output = Result<PriceFingerprint, Error>> + Send;
 }
 
 pub trait SplitQ {
@@ -279,6 +291,18 @@ mod tests {
         assert_eq!(c.quote_tz, "");
     }
 
+    /// The SQL aggregates must agree with the formula the XML backend (and the
+    /// docs) use, or a book would look stale right after opening.
+    async fn price_fingerprint<Q: Query>(q: Q, _: &Fixture) {
+        let prices = PriceQ::all(&q).await.unwrap();
+        let fingerprint = PriceQ::fingerprint(&q).await.unwrap();
+
+        assert_eq!(fingerprint, PriceFingerprint::of(&prices));
+        assert_eq!(fingerprint.count, 5);
+        assert_eq!(fingerprint.newest, prices.iter().map(|p| p.date).max());
+        assert_ne!(fingerprint.checksum, 0);
+    }
+
     async fn price_t<Q: Query>(q: Q, f: &Fixture) {
         let p = PriceQ::guid(&q, PRICE).await.unwrap().unwrap();
 
@@ -371,6 +395,7 @@ mod tests {
         account_q,
         commodity_q,
         price_q,
+        price_fingerprint,
         split_q,
         transaction_q,
         account_t,

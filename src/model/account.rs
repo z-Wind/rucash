@@ -1,5 +1,4 @@
 use rust_decimal::Decimal;
-use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::instrument;
 
@@ -8,7 +7,7 @@ use crate::Book;
 use crate::error::Error;
 use crate::exchange::Exchange;
 use crate::model::{Commodity, Split};
-use crate::query::row::{AccountRow, CommodityRow};
+use crate::query::row::AccountRow;
 use crate::query::{AccountQ, CommodityQ, Query, SplitQ};
 
 #[derive(Clone, Debug)]
@@ -113,26 +112,10 @@ where
         target: &Commodity<Q>,
         book: &Book<Q>,
     ) -> Result<Decimal, Error> {
-        let query = &*self.query;
-        let mut children: HashMap<String, Vec<AccountRow>> = HashMap::new();
-        for account in AccountQ::all(query).await? {
-            children
-                .entry(account.parent_guid.clone())
-                .or_default()
-                .push(account);
-        }
-        let commodities: HashMap<String, CommodityRow> = CommodityQ::all(query)
-            .await?
-            .into_iter()
-            .map(|c| (c.guid.clone(), c))
-            .collect();
-
-        let exchange = book.exchange_graph.read().await;
+        let rates = book.exchange_graph.read().await;
         let tree = Tree {
-            query,
-            children,
-            commodities,
-            exchange: &exchange,
+            query: &*self.query,
+            exchange: &rates.exchange,
         };
         // An account without a commodity (the root) counts in `target`.
         let commodity = if self.commodity_guid.is_empty() {
@@ -144,11 +127,11 @@ where
     }
 }
 
-/// The account tree and the data needed to total it up, loaded once per balance.
+/// What it takes to total up a subtree. Only the accounts below the starting
+/// point are queried, so the cost depends on the size of the subtree and not
+/// on the size of the book.
 struct Tree<'a, Q: Query> {
     query: &'a Q,
-    children: HashMap<String, Vec<AccountRow>>,
-    commodities: HashMap<String, CommodityRow>,
     exchange: &'a Exchange,
 }
 
@@ -161,9 +144,9 @@ impl<Q: Query> Tree<'_, Q> {
             .into_iter()
             .map(|s| s.total())
             .sum();
-        let mut total = self.convert(quantity, commodity, target)?;
+        let mut total = self.convert(quantity, commodity, target).await?;
 
-        for child in self.children.get(guid).into_iter().flatten() {
+        for child in AccountQ::parent(self.query, guid).await? {
             // An account without a commodity (e.g. a placeholder) counts in its parent's.
             let child_commodity = if child.commodity_guid.is_empty() {
                 commodity
@@ -175,25 +158,25 @@ impl<Q: Query> Tree<'_, Q> {
         Ok(total)
     }
 
-    fn convert(&self, amount: Decimal, from: &str, to: &str) -> Result<Decimal, Error> {
+    async fn convert(&self, amount: Decimal, from: &str, to: &str) -> Result<Decimal, Error> {
         if from == to {
             return Ok(amount);
         }
-        let rate = self
-            .exchange
-            .rate(from, to)
-            .ok_or_else(|| Error::NoExchangeRate {
-                from: self.mnemonic(from),
-                to: self.mnemonic(to),
-            })?;
-        Ok(amount * rate)
+        match self.exchange.rate(from, to) {
+            Some(rate) => Ok(amount * rate),
+            None => Err(Error::NoExchangeRate {
+                from: self.mnemonic(from).await,
+                to: self.mnemonic(to).await,
+            }),
+        }
     }
 
-    fn mnemonic(&self, guid: &str) -> String {
-        self.commodities
-            .get(guid)
-            .map_or(guid, |c| &c.mnemonic)
-            .to_string()
+    /// Only needed to describe an error, so it is looked up on demand.
+    async fn mnemonic(&self, guid: &str) -> String {
+        match CommodityQ::guid(self.query, guid).await {
+            Ok(Some(commodity)) => commodity.mnemonic,
+            _ => guid.to_string(),
+        }
     }
 }
 

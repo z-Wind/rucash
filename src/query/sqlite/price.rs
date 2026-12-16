@@ -7,7 +7,7 @@ use tracing::instrument;
 use super::{SQLiteQuery, text};
 use crate::error::Error;
 use crate::query::PriceQ;
-use crate::query::row::PriceRow;
+use crate::query::row::{PriceFingerprint, PriceRow};
 
 impl<'a> TryFrom<&'a Row<'a>> for PriceRow {
     type Error = rusqlite::Error;
@@ -50,6 +50,26 @@ GROUP BY commodity_guid, currency_guid
     )
 }
 
+impl<'a> TryFrom<&'a Row<'a>> for PriceFingerprint {
+    type Error = rusqlite::Error;
+
+    fn try_from(row: &'a Row<'a>) -> Result<Self, Self::Error> {
+        Ok(Self {
+            count: row.get(0)?,
+            newest: row.get(1)?,
+            checksum: row.get(2)?,
+        })
+    }
+}
+
+const FINGERPRINT: &str = r"
+SELECT
+COUNT(*),
+MAX(date),
+COALESCE(SUM(value_num % 1000003 + value_denom % 1000003), 0)
+FROM prices
+";
+
 impl PriceQ for SQLiteQuery {
     #[instrument(skip(self))]
     async fn all(&self) -> Result<Vec<PriceRow>, Error> {
@@ -86,6 +106,13 @@ impl PriceQ for SQLiteQuery {
     #[instrument(skip(self))]
     async fn latest(&self) -> Result<Vec<PriceRow>, Error> {
         self.fetch_all(latest_sql(), &[]).await
+    }
+
+    #[instrument(skip(self))]
+    async fn fingerprint(&self) -> Result<PriceFingerprint, Error> {
+        self.fetch_optional(FINGERPRINT.to_string(), &[])
+            .await?
+            .ok_or_else(|| Error::Internal("price fingerprint query returned no row".to_string()))
     }
 }
 

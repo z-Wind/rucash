@@ -6,7 +6,7 @@ use tracing::instrument;
 use crate::error::Error;
 use crate::query::PriceQ;
 use crate::query::postgresql::PostgreSQLQuery;
-use crate::query::row::PriceRow;
+use crate::query::row::{PriceFingerprint, PriceRow};
 
 const SEL: &str = r"
 SELECT
@@ -31,6 +31,14 @@ GROUP BY commodity_guid, currency_guid
 ) AS newest ON commodity_guid = c AND currency_guid = u AND date = d"
     )
 }
+
+const FINGERPRINT: &str = r"
+SELECT
+COUNT(*) AS count,
+MAX(date) AS newest,
+CAST(COALESCE(SUM(value_num % 1000003 + value_denom % 1000003), 0) AS BIGINT) AS checksum
+FROM prices
+";
 
 impl PriceQ for PostgreSQLQuery {
     #[instrument(skip(self))]
@@ -70,6 +78,14 @@ impl PriceQ for PostgreSQLQuery {
     async fn latest(&self) -> Result<Vec<PriceRow>, Error> {
         tracing::debug!("fetching latest prices from postgresql");
         self.fetch_all(latest_sql(), &[]).await
+    }
+
+    #[instrument(skip(self))]
+    async fn fingerprint(&self) -> Result<PriceFingerprint, Error> {
+        tracing::debug!("fetching the price fingerprint from postgresql");
+        self.fetch_optional(FINGERPRINT.to_string(), &[])
+            .await?
+            .ok_or_else(|| Error::Internal("price fingerprint query returned no row".to_string()))
     }
 }
 

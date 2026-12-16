@@ -27,7 +27,7 @@
 mod book;
 mod error;
 mod exchange;
-mod query;
+pub mod query;
 #[cfg(test)]
 mod test_support;
 

@@ -6,6 +6,7 @@ use tracing::instrument;
 use crate::error::Error;
 use crate::exchange::Exchange;
 use crate::model::{Account, Commodity, Price, Split, Transaction, wrap_all};
+use crate::query::row::PriceFingerprint;
 use crate::query::{AccountQ, CommodityQ, PriceQ, Query, SplitQ, TransactionQ};
 
 #[derive(Debug, Clone)]
@@ -15,7 +16,29 @@ where
 {
     pub(crate) query: Arc<Q>,
     /// Exchange rates as of the last [`Self::update_exchange_graph`].
-    pub(crate) exchange_graph: Arc<RwLock<Exchange>>,
+    pub(crate) exchange_graph: Arc<RwLock<Rates>>,
+}
+
+/// The exchange graph together with the state of the price table it was built from.
+#[derive(Debug)]
+pub(crate) struct Rates {
+    pub(crate) exchange: Exchange,
+    fingerprint: PriceFingerprint,
+}
+
+impl Rates {
+    async fn load<Q: Query>(query: &Q) -> Result<Self, Error> {
+        // Taken first: a price that changes while the graph is being built
+        // then makes the book look stale, never the other way round.
+        let fingerprint = PriceQ::fingerprint(query).await?;
+        let exchange = Exchange::new(query)
+            .await
+            .inspect_err(|e| tracing::error!("failed to build exchange graph: {e}"))?;
+        Ok(Self {
+            exchange,
+            fingerprint,
+        })
+    }
 }
 
 impl<Q> Book<Q>
@@ -25,12 +48,10 @@ where
     #[instrument(skip(query))]
     pub async fn new(query: Q) -> Result<Self, Error> {
         let query = Arc::new(query);
-        let exchange = Exchange::new(&*query)
-            .await
-            .inspect_err(|e| tracing::error!("failed to build exchange graph: {e}"))?;
+        let rates = Rates::load(&*query).await?;
         Ok(Self {
             query,
-            exchange_graph: Arc::new(RwLock::new(exchange)),
+            exchange_graph: Arc::new(RwLock::new(rates)),
         })
     }
 
@@ -123,6 +144,7 @@ where
             .exchange_graph
             .read()
             .await
+            .exchange
             .rate(&commodity.guid, &currency.guid);
         if rate.is_none() {
             tracing::warn!("no exchange rate path found");
@@ -133,10 +155,24 @@ where
     /// Re-reads the prices, so that later conversions use their current values.
     #[instrument(skip(self))]
     pub async fn update_exchange_graph(&self) -> Result<(), Error> {
-        let exchange = Exchange::new(&*self.query).await?;
-        *self.exchange_graph.write().await = exchange;
+        let rates = Rates::load(&*self.query).await?;
+        *self.exchange_graph.write().await = rates;
         tracing::info!("exchange graph updated");
         Ok(())
+    }
+
+    /// Whether the prices changed since the exchange rates were last loaded, in
+    /// which case [`Self::update_exchange_graph`] brings them up to date.
+    ///
+    /// This costs one aggregate query over the price table, far less than
+    /// rebuilding the graph. It compares a summary of the table (the number of
+    /// prices, the newest date and a checksum of the values), so adding,
+    /// removing or editing a price is detected, apart from changes that cancel
+    /// each other out exactly.
+    #[instrument(skip(self))]
+    pub async fn exchange_graph_is_stale(&self) -> Result<bool, Error> {
+        let current = PriceQ::fingerprint(&*self.query).await?;
+        Ok(current != self.exchange_graph.read().await.fingerprint)
     }
 }
 
@@ -193,7 +229,21 @@ mod tests {
         assert_num(book.exchange(&adf, &aed).await.unwrap(), "1.5");
     }
 
-    backend_tests!(lists, account_contains_name, exchange);
+    async fn a_book_is_not_stale_until_prices_change<Q: Query>(q: Q, _: &Fixture) {
+        let book = book(q).await;
+        assert!(!book.exchange_graph_is_stale().await.unwrap());
+
+        // Refreshing an unchanged book keeps it fresh.
+        book.update_exchange_graph().await.unwrap();
+        assert!(!book.exchange_graph_is_stale().await.unwrap());
+    }
+
+    backend_tests!(
+        lists,
+        account_contains_name,
+        exchange,
+        a_book_is_not_stale_until_prices_change
+    );
 
     /// Opening a missing book fails with the backend's own error.
     mod open_missing {

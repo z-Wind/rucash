@@ -6,7 +6,7 @@ use tracing::instrument;
 use super::XMLQuery;
 use crate::error::Error;
 use crate::query::PriceQ;
-use crate::query::row::PriceRow;
+use crate::query::row::{PriceFingerprint, PriceRow};
 
 impl TryFrom<Node<'_, '_>> for PriceRow {
     type Error = Error;
@@ -111,6 +111,13 @@ impl PriceQ for XMLQuery {
             .iter()
             .map(|p| PriceRow::clone(p))
             .collect())
+    }
+
+    #[instrument(skip(self))]
+    async fn fingerprint(&self) -> Result<PriceFingerprint, Error> {
+        Ok(PriceFingerprint::of(
+            self.cache()?.prices.values().map(|p| &**p),
+        ))
     }
 }
 

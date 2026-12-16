@@ -146,6 +146,51 @@ mod tests {
         SQLiteQuery::new(uri).unwrap();
     }
 
+    /// A price edited by another program (`GnuCash`) shows up as stale rates.
+    #[test(tokio::test)]
+    async fn test_price_edit_makes_the_exchange_graph_stale() {
+        let dir = env::temp_dir().join(format!("rucash-sqlite-stale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("book.gnucash");
+        std::fs::copy(
+            format!(
+                "{}/tests/db/sqlite/complex_sample.gnucash",
+                env!("CARGO_MANIFEST_DIR")
+            ),
+            &path,
+        )
+        .unwrap();
+
+        let book = crate::Book::new(SQLiteQuery::new(path.to_str().unwrap()).unwrap())
+            .await
+            .unwrap();
+        assert!(!book.exchange_graph_is_stale().await.unwrap());
+
+        // Another connection, as GnuCash would be.
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer
+            .execute("UPDATE prices SET value_num = value_num + 1", [])
+            .unwrap();
+        assert!(book.exchange_graph_is_stale().await.unwrap());
+
+        book.update_exchange_graph().await.unwrap();
+        assert!(!book.exchange_graph_is_stale().await.unwrap());
+
+        writer
+            .execute(
+                "DELETE FROM prices WHERE rowid = (SELECT MIN(rowid) FROM prices)",
+                [],
+            )
+            .unwrap();
+        assert!(book.exchange_graph_is_stale().await.unwrap());
+
+        // Windows cannot delete a file that is still open, so close both
+        // first; a leftover temp directory is harmless, so do not fail on it.
+        drop(writer);
+        drop(book);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Confirms the `SQLITE_OPEN_READ_ONLY` flag + `PRAGMA query_only` guard
     /// actually rejects writes, not just that the `Query` trait happens not
     /// to expose any.

@@ -587,15 +587,24 @@ mod tests {
         };
         let (adf, aed) = (commodity("ADF").await, commodity("AED").await);
         assert_eq!(book.exchange(&adf, &aed).await, Some(Decimal::new(15, 1)));
+        assert!(!book.exchange_graph_is_stale().await.unwrap());
 
         // ADF -> AED is quoted 3/2 in the file; change it to 5/2.
         rewrite(&path, |text| {
             text.replacen("<price:value>3/2<", "<price:value>5/2<", 1)
         });
         assert_eq!(book.exchange(&adf, &aed).await, Some(Decimal::new(15, 1)));
+        assert!(book.exchange_graph_is_stale().await.unwrap());
 
         book.update_exchange_graph().await.unwrap();
         assert_eq!(book.exchange(&adf, &aed).await, Some(Decimal::new(25, 1)));
+        assert!(!book.exchange_graph_is_stale().await.unwrap());
+
+        // Changes outside the price table do not make the rates stale.
+        rewrite(&path, |text| {
+            text.replacen("<act:name>Asset<", "<act:name>Assets<", 1)
+        });
+        assert!(!book.exchange_graph_is_stale().await.unwrap());
 
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
